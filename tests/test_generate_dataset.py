@@ -88,6 +88,7 @@ def test_scenario_gold_from_code_and_valid(fake, tmp_path):
     assert {m["source"] for m in s["memories"] if g["roles"][m["id"]] != "filler"} >= {"user"}
     assert s["generation"]["generator_model"] == DS["generator_model"]
     assert s["generation"]["validator_model"] == DS["validator_model"]
+    assert s["generation"]["prompt_sha"] == gd.PROMPT_SHA
     assert s["generation"]["seed_version"] == VERSION and s["generation"]["seed_sha"] == gd.family_sha(seed)
     assert 4 <= len(g["eval_questions"]) <= 6
     assert vd.check_scenario(path, "test", SPLIT_OF, DS)[0] == []
@@ -119,6 +120,9 @@ def test_ids_shuffled_and_times_spread():
         oldest_core += min(times, key=times.get) in core
         assert all(t < plan["obs_time"] for t in times.values())
         assert all(p["time"] > plan["obs_time"] for p in s["gold"]["persistence_memories"])
+        lo, hi = DS["obs_hours"]  # waking hours, plus up to session_minutes into a session
+        hours = [int(t[11:13]) for t in [*times.values(), *(p["time"] for p in s["gold"]["persistence_memories"])]]
+        assert all(lo <= h <= hi + DS["session_minutes"] // 60 + 1 for h in hours)
     assert len(roots) > 3 and oldest_core < 12
 
 

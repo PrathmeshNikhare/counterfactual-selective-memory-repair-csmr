@@ -74,7 +74,8 @@ Write:
    Kind of thing (do not copy): {hn_examples}
 3. "fillers": exactly {n_fill} new background memories, ids F1..F{n_fill}: other parts of the user's life (food,
    hobbies, family, health, travel, media, work, money, ...), unrelated to the change, one distinct fact each.
-4. "persistence_memories": exactly {n_pers} memories said AFTER the observation, ids P1..P{n_pers}.
+4. "persistence_memories": exactly {n_pers} memories said AFTER the observation, ids P1..P{n_pers}. No dates in
+   their text (their dates are assigned separately).
    {pers_guidance} Kind of thing (do not copy): {pers_examples}
 5. "seed_questions": rewrite each seed eval question (same index) and its gold answer for the new specifics, keeping
    what the answer says about the change. Gold answer conventions: a VERIFY memory's answer is its plain stored value,
@@ -149,6 +150,10 @@ Return JSON (empty lists when a check passes):
  "label_problems": [{{"id": "M1", "reason": "..."}}]}}"""
 
 
+PROMPT_SHA = hashlib.sha256("\n".join((GEN_SYSTEM, GEN_PROMPT, AVOID, FEEDBACK, VAL_SYSTEM, VAL_PROMPT)).encode()
+                            ).hexdigest()[:16]  # recorded per scenario: which prompt version made it
+
+
 # ---------------------------------------------------------------------------------------------------------- seeds
 def load_seeds(seed_dir: Path) -> tuple[int, dict[str, dict], dict[str, str]]:
     """(seeds.json version, family_id -> family, family_id -> split)."""
@@ -178,12 +183,17 @@ def make_plan(fam: dict, k: int, cfg: dict) -> dict:
     day = lo + timedelta(days=rng.randint(0, (hi - lo).days))
     obs = day + timedelta(hours=rng.randint(*ds["obs_hours"]), minutes=rng.randint(0, 59))
     history = rng.randint(*ds["history_days"])
-    sessions = sorted(obs - timedelta(days=rng.uniform(1, history)) for _ in range(rng.randint(*ds["sessions"])))
+
+    def waking(t: datetime) -> datetime:  # same day, at an obs_hours time (no 2 am conversations)
+        return datetime.combine(t.date(), datetime.min.time()) + timedelta(hours=rng.randint(*ds["obs_hours"]),
+                                                                           minutes=rng.randint(0, 59))
+    sessions = sorted(waking(obs - timedelta(days=rng.uniform(1, history)))
+                      for _ in range(rng.randint(*ds["sessions"])))
     n_total = rng.randint(ds["memories_min"], ds["memories_max"])
     n_hn = sum(ds["hard_negatives"]) // 2
     n_pers = rng.randint(ds["persistence_min"], ds["persistence_max"])
     n_newq = max(1, rng.randint(*ds["eval_questions"]) - len(fam["eval_questions"]))
-    pers = sorted(obs + timedelta(hours=rng.uniform(24 * ds["persistence_days"][0], 24 * ds["persistence_days"][1]))
+    pers = sorted(waking(obs + timedelta(days=rng.uniform(*ds["persistence_days"])))
                   for _ in range(ds["persistence_max"]))
     return {"obs_time": _iso(obs), "history_days": history, "sessions": [_iso(s) for s in sessions],
             "session_minutes": ds["session_minutes"],
@@ -415,7 +425,7 @@ def generate_one(fam: dict, k: int, split: str, ctx: dict) -> tuple[dict | None,
     avoid = list(dict.fromkeys(x for s in siblings for x in s["generation"]["specifics"]))
     meta = {"generator_model": ds["generator_model"], "validator_model": ds["validator_model"],
             "seed_version": ctx["seed_version"], "seed_sha": family_sha(fam),
-            "n_seed_questions": len(fam["eval_questions"])}
+            "n_seed_questions": len(fam["eval_questions"]), "prompt_sha": PROMPT_SHA}
     log, feedback = [], []
     for attempt in range(ds["max_regenerations"] + 1):
         raw = llm.try_json_valid(gen_prompt(fam, plan, avoid, feedback), lambda x: isinstance(x, dict),
