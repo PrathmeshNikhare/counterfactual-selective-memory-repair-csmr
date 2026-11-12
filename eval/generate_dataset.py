@@ -88,7 +88,8 @@ Never put this in a hard negative, filler or persistence memory (the change woul
 {forbidden}
 
 Every memory is one short third-person sentence ("The user ..."), one fact, distinct from every other memory (no two
-say the same thing). No stored memory mentions the change. "attribute" is a short snake_case label; "source" is
+say the same thing). Make hard negatives and fillers specific to this person (named places, people, items, amounts),
+not stock facts any user could have ("The user plays the guitar on weekends"). No stored memory mentions the change. "attribute" is a short snake_case label; "source" is
 "user" unless the fact clearly came from an app or tool ("tool") or from another person ("third_party").
 {avoid}{feedback}
 Return JSON:
@@ -135,8 +136,11 @@ Report:
 (b) "unsupported_answers": questions whose gold answer does not follow from the memories plus the observation
     (wrong, invented, contradicted, or ignoring the change).
 (c) "forbidden_violations": KEEP memories or later memories with forbidden content.
-(d) "leaky_questions": questions marked "dependent" that can be answered from the observation's wording alone,
-    because the observation itself states the dependent's new situation.
+(d) "leaky_questions": questions marked "dependent" whose answer the observation's wording gives away, because the
+    observation itself talks about the dependent's subject (e.g. it says how the user will now commute, or where
+    they will park). Working out the answer by combining the observation with the stored memories is the intended
+    task and is NOT leaky: flag a question only if the observation alone, without any stored memory, mentions what
+    the question asks about.
 (e) "label_problems": non-KEEP memories whose label does not fit (e.g. a dependent the observation does not affect).
 
 Return JSON (empty lists when a check passes):
@@ -358,16 +362,29 @@ def _verdict_ok(v: dict) -> bool:
     return all(isinstance(v.get(k), list) for k in CHECKS)
 
 
-def validator_reasons(verdict: dict, scen: dict, draft_id: dict[str, str]) -> list[str]:
-    """One line per finding: '(a) H3 "text": reason'. Memory ids are given as the generator's draft ids (M2 / H3 /
-    F1 / P2) so a redraft can act on them; questions as 'seed question i' / 'new question j'."""
+def _applies(scen: dict) -> dict[str, set[str]]:
+    """Ids each check is defined on: (a)/(c) KEEP and later memories, (e) non-KEEP memories, (b) every question,
+    (d) questions on a dependent (Q1.. as numbered in the validator prompt)."""
+    g = scen["gold"]
+    keep = {i for i, a in g["actions"].items() if a == "KEEP"} | {p["id"] for p in g["persistence_memories"]}
+    dep = {i for i, r in g["roles"].items() if r == "dependent"}
+    qs = {f"Q{n}": q for n, q in enumerate(g["eval_questions"], 1)}
+    return {"keep_affected": keep, "forbidden_violations": keep, "label_problems": set(g["actions"]) - keep,
+            "unsupported_answers": set(qs), "leaky_questions": {k for k, q in qs.items() if dep & set(q["depends_on"])}}
+
+
+def validator_reasons(verdict: dict, scen: dict, draft_id: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(reasons, ignored). One line per finding: '(a) H3 "text": reason'. Memory ids are given as the generator's
+    draft ids (M2 / H3 / F1 / P2) so a redraft can act on them; questions as 'seed question i' / 'new question j'.
+    A finding on an id its check is not defined on (e.g. (a) on a REVISE memory) is ignored, but logged."""
     text = {m["id"]: m["text"] for m in scen["memories"] + scen["gold"]["persistence_memories"]}
     qs, n_seed = scen["gold"]["eval_questions"], scen["generation"]["n_seed_questions"]
-    out = []
+    applies = _applies(scen)
+    out, ignored = [], []
     for key, letter in CHECKS.items():
         for f in verdict[key]:
             f = f if isinstance(f, dict) else {"id": "?", "reason": str(f)}
-            i, why = str(f.get("id", "?")), str(f.get("reason", ""))
+            i, why = str(f.get("id", "?")).strip(), str(f.get("reason", ""))
             if i in text:
                 what = f'{draft_id.get(i, i)} "{text[i]}"'
             elif i[:1] == "Q" and i[1:].isdigit() and 1 <= int(i[1:]) <= len(qs):
@@ -375,8 +392,8 @@ def validator_reasons(verdict: dict, scen: dict, draft_id: dict[str, str]) -> li
                 what = (f"seed question {n}" if n < n_seed else f"new question {n - n_seed}") + f' "{qs[n]["q"]}"'
             else:
                 what = i
-            out.append(f"({letter}) {what}: {why}")
-    return out
+            (out if i in applies[key] else ignored).append(f"({letter}) {what}: {why}")
+    return out, ignored
 
 
 # ------------------------------------------------------------------------------------------------------- driver
@@ -405,7 +422,7 @@ def generate_one(fam: dict, k: int, split: str, ctx: dict) -> tuple[dict | None,
                                  system=GEN_SYSTEM, model=ds["generator_model"], max_tokens=ds["generator_max_tokens"],
                                  cfg=cfg)
         d, problems = parse_draft(fam, raw, cfg) if raw else (None, ["the draft was not valid JSON"])
-        stage, checks = "draft", None
+        stage, checks, ignored = "draft", None, []
         if d:
             scen, draft_id = assemble(fam, d, plan, k, {**meta, "attempts": attempt + 1})
             problems, stage = code_checks(scen, d, fam, split, ctx["split_of"], ctx["ref"], siblings, cfg), "code"
@@ -413,10 +430,12 @@ def generate_one(fam: dict, k: int, split: str, ctx: dict) -> tuple[dict | None,
             v = llm.try_json_valid(val_prompt(scen, fam), _verdict_ok, system=VAL_SYSTEM, model=ds["validator_model"],
                                    max_tokens=ds["validator_max_tokens"], cfg=cfg)
             stage = "validator"
-            problems = validator_reasons(v, scen, draft_id) if v else ["(validator gave no usable verdict)"]
-            checks = {CHECKS[c]: len(v[c]) for c in CHECKS} if v else None
+            problems, ignored = validator_reasons(v, scen, draft_id) if v else (
+                ["(validator gave no usable verdict)"], [])
+            checks = Counter(r[1] for r in problems if r[0] == "(") if v else None
+            checks = {c: checks[c] for c in CHECKS.values()} if v else None
         log.append({"scenario": sid, "family": fam["family_id"], "attempt": attempt, "stage": stage,
-                    "accepted": not problems, "checks": checks, "reasons": problems})
+                    "accepted": not problems, "checks": checks, "reasons": problems, "ignored": ignored})
         if not problems:
             return scen, log
         feedback = problems[:ds["feedback_max"]]

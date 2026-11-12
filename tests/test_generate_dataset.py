@@ -151,24 +151,23 @@ def test_seed_copy_rejected(fake, tmp_path):
 
 
 def test_rejection_redrafts_with_reasons(fake, tmp_path):
-    fake["verdicts"] = [{**PASS, "keep_affected": [{"id": "M1", "reason": "it is stale"}]}, PASS]
+    fake["verdicts"] = [{**PASS, "keep_affected": [{"id": "P1", "reason": "it is stale"}]}, PASS]
     assert _run(tmp_path) == 1
     log = [json.loads(x) for x in (tmp_path / "out" / "log" / f"{FAM}__00.jsonl").read_text("utf-8").splitlines()]
     assert [a["accepted"] for a in log] == [False, True] and log[0]["stage"] == "validator"
     assert log[0]["checks"]["a"] == 1 and log[0]["reasons"][0].startswith("(a) ")
     gen_prompts = [p for m, p in fake["calls"] if m == DS["generator_model"]]
     assert "rejected for these reasons" in gen_prompts[1] and "it is stale" in gen_prompts[1]
-    # the reason names the memory by its draft id (M*, H*, F*), not the shuffled scenario id
-    assert any(f" {p}" in log[0]["reasons"][0] for p in ("M", "H", "F"))
+    assert log[0]["reasons"][0].startswith('(a) P1 "')
 
 
 def test_gives_up_after_max_regenerations(fake, tmp_path):
-    fake["verdicts"] = [{**PASS, "label_problems": [{"id": "M2", "reason": "no"}]}]
+    fake["verdicts"] = [{**PASS, "unsupported_answers": [{"id": "Q1", "reason": "no"}]}]
     assert _run(tmp_path) == 0
     assert not (tmp_path / "out" / "test" / f"{FAM}__00.json").exists()
     summ = gd.summarize(tmp_path / "out")
     assert summ["failed"] == [f"{FAM}__00"] and summ["attempts"] == DS["max_regenerations"] + 1
-    assert summ["rejection_rate"] == 1.0 and summ["validator_checks_failed"] == {"e": DS["max_regenerations"] + 1}
+    assert summ["rejection_rate"] == 1.0 and summ["validator_checks_failed"] == {"b": DS["max_regenerations"] + 1}
 
 
 def test_resume_skips_existing(fake, tmp_path):
@@ -212,3 +211,18 @@ def test_refuses_to_mix_generators(fake, tmp_path):
     jobs = gd.plan_jobs(FAMS, SPLIT_OF, ["test"], ["two_hop__devices"], 1, other, "1/1")
     with pytest.raises(SystemExit, match="one generator per dataset"):
         gd.run(tmp_path / "out", jobs, FAMS, SPLIT_OF, VERSION, other)
+
+
+def test_inapplicable_findings_are_ignored_but_logged():
+    fam = FAMS[FAM]
+    d, _ = gd.parse_draft(fam, draft(fam), CFG)
+    s, draft_id = gd.assemble(fam, d, gd.make_plan(fam, 0, CFG), 0, {"n_seed_questions": 3})
+    roles = s["gold"]["roles"]
+    root = next(i for i, r in roles.items() if r == "root")
+    filler = next(i for i, r in roles.items() if r == "filler")
+    hn_q = f"Q{len(s['gold']['eval_questions'])}"  # last question: about a generated hard negative
+    v = {**PASS, "keep_affected": [{"id": root, "reason": "x"}, {"id": filler, "reason": "y"}],
+         "label_problems": [{"id": filler, "reason": "z"}], "leaky_questions": [{"id": hn_q, "reason": "w"}]}
+    kept, ignored = gd.validator_reasons(v, s, draft_id)
+    assert kept == [f'(a) {draft_id[filler]} "{next(m["text"] for m in s["memories"] if m["id"] == filler)}": y']
+    assert len(ignored) == 3 and ignored[0].startswith("(a) M1 ")  # the root is seed M1
