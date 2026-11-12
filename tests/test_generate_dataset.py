@@ -120,9 +120,9 @@ def test_ids_shuffled_and_times_spread():
         oldest_core += min(times, key=times.get) in core
         assert all(t < plan["obs_time"] for t in times.values())
         assert all(p["time"] > plan["obs_time"] for p in s["gold"]["persistence_memories"])
-        lo, hi = DS["obs_hours"]  # waking hours, plus up to session_minutes into a session
+        lo, hi = DS["obs_hours"]  # waking hours, sessions included
         hours = [int(t[11:13]) for t in [*times.values(), *(p["time"] for p in s["gold"]["persistence_memories"])]]
-        assert all(lo <= h <= hi + DS["session_minutes"] // 60 + 1 for h in hours)
+        assert all(lo <= h <= hi for h in hours)
     assert len(roots) > 3 and oldest_core < 12
 
 

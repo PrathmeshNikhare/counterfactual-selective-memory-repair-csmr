@@ -184,10 +184,12 @@ def make_plan(fam: dict, k: int, cfg: dict) -> dict:
     obs = day + timedelta(hours=rng.randint(*ds["obs_hours"]), minutes=rng.randint(0, 59))
     history = rng.randint(*ds["history_days"])
 
-    def waking(t: datetime) -> datetime:  # same day, at an obs_hours time (no 2 am conversations)
-        return datetime.combine(t.date(), datetime.min.time()) + timedelta(hours=rng.randint(*ds["obs_hours"]),
-                                                                           minutes=rng.randint(0, 59))
-    sessions = sorted(waking(obs - timedelta(days=rng.uniform(1, history)))
+    def waking(t: datetime, slack_min: int = 0) -> datetime:
+        """Same day, within obs_hours (no 2 am conversations), early enough that slack_min more minutes still fit."""
+        lo_h, hi_h = ds["obs_hours"]
+        start = datetime.combine(t.date(), datetime.min.time())
+        return start + timedelta(minutes=rng.randint(60 * lo_h, 60 * hi_h - slack_min))
+    sessions = sorted(waking(obs - timedelta(days=rng.uniform(1, history)), ds["session_minutes"])
                       for _ in range(rng.randint(*ds["sessions"])))
     n_total = rng.randint(ds["memories_min"], ds["memories_max"])
     n_hn = sum(ds["hard_negatives"]) // 2
