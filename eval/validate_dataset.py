@@ -9,8 +9,9 @@ Scenarios (<root>/<split>/*.json): the same gold checks, plus the real loader ac
 no later than the observation, 3-5 persistence memories dated after it, the scenario's `family` sits in that split in
 splits.json, and each family of a split with scenarios has dataset.scenarios_per_family[split] of them.
 Both: an eval question has `pending: true` iff it depends on a VERIFY memory. Near-duplicates (MiniLM cosine >
-dataset.near_dup_cosine): texts within one family/scenario, observations across splits (leakage), and every text
-against data/dev + data/showcase. Prints count tables per split x category / domain / action; exits 1 on any error."""
+dataset.near_dup_cosine): texts within one family/scenario, observations across splits (leakage), a scenario's
+observation against its seed's and its family's other scenarios', and every text against data/dev + data/showcase.
+--per-family N overrides the expected scenarios per family (a pilot). Prints count tables per split x category / domain / action; exits 1 on any error."""
 from __future__ import annotations
 
 import argparse
@@ -114,7 +115,8 @@ def check_seeds(seed_dir: Path, review: Path = REVIEW) -> tuple[list[str], list[
         e += [f"{w}: observation needs text and source"] * (not {"text", "source"} <= f["observation"].keys())
         e += check_gold(w, f["category"], f["domain"], [m["id"] for m in mems],
                         {m["id"]: m.get("gold_action") for m in mems}, f["dependencies"], f["eval_questions"])
-        items.append({"name": w, "split": split_of.get(f["family_id"], "?"), "category": f["category"],
+        items.append({"name": w, "split": split_of.get(f["family_id"], "?"), "family": f["family_id"],
+                      "category": f["category"],
                       "domain": f["domain"], "obs": f["observation"]["text"],
                       "actions": {m["id"]: m.get("gold_action") for m in mems},
                       "texts": _texts(mems, f["observation"], f["hard_negative_examples"] + f["persistence_examples"]),
@@ -216,6 +218,19 @@ def near_dups(items: list[dict], ref: list[str], thr: float) -> list[str]:
     return e
 
 
+def family_near_dups(scen_items: list[dict], seed_items: list[dict], thr: float) -> list[str]:
+    """Scenarios of one family must differ: no observation near-copies its seed's or another scenario's of the family."""
+    seed_obs = {it["family"]: it["obs"] for it in seed_items}
+    e = []
+    for fam in sorted({it["family"] for it in scen_items}):
+        its = [it for it in scen_items if it["family"] == fam]
+        v = embed([seed_obs[fam]] + [it["obs"] for it in its])
+        e += [f"{it['name']}: observation too close to its seed's ({s:.2f})" for it, s in zip(its, v[1:] @ v[0]) if s > thr]
+        e += [f"same-family observations ({s:.2f}): {its[i]['name']} / {its[j]['name']}"
+              for i, j, s in _pairs(v[1:], v[1:], thr, True)]
+    return e
+
+
 def stats(items: list[dict]) -> str:
     df = pd.DataFrame(items)
     acts = pd.DataFrame([{"split": it["split"], "action": a} for it in items for a in it["actions"].values()])
@@ -227,16 +242,22 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seeds", default="data/seeds")
     ap.add_argument("--root", default="data/generated")
+    ap.add_argument("--per-family", type=int, help="expected scenarios per family in every split (e.g. 1 for a pilot; "
+                                                   "default dataset.scenarios_per_family)")
     args = ap.parse_args(argv)
     lim = load_config()["dataset"]
     errs, seed_items, split_of = check_seeds(ROOT / args.seeds)
     scen_items = []
-    for path in sorted((ROOT / args.root).glob("*/*.json")):
-        e, item = check_scenario(path, path.parent.name, split_of, lim)
-        errs += e
-        scen_items += [item] if item else []
-    errs += check_counts(scen_items, split_of, lim["scenarios_per_family"])
+    for split in sorted(set(split_of.values())):  # split folders only (a generator log/ folder is not a split)
+        for path in sorted((ROOT / args.root / split).glob("*.json")):
+            e, item = check_scenario(path, split, split_of, lim)
+            errs += e
+            scen_items += [item] if item else []
+    per_family = {s: args.per_family for s in lim["scenarios_per_family"]} if args.per_family \
+        else lim["scenarios_per_family"]
+    errs += check_counts(scen_items, split_of, per_family)
     ref = reference_texts()
+    errs += family_near_dups(scen_items, seed_items, lim["near_dup_cosine"]) if scen_items else []
     for label, items in (("seed families", seed_items), ("scenarios", scen_items)):
         if items:
             errs += near_dups(items, ref, lim["near_dup_cosine"])

@@ -97,3 +97,12 @@ def test_scenario_checks(tmp_path, how, msg):
     assert vd.check_scenario(path, "test", split_of, LIM)[0] == []
     path.write_text(json.dumps(_break(good, how)), encoding="utf-8")
     assert any(msg in e for e in vd.check_scenario(path, "test", split_of, LIM)[0])
+
+
+def test_family_near_dups():
+    seeds = [{"family": "f", "obs": "seed obs"}]
+    its = [{"name": "test/f__00.json", "family": "f", "obs": "a"}, {"name": "test/f__01.json", "family": "f", "obs": "a"},
+           {"name": "test/f__02.json", "family": "f", "obs": "seed obs"}]
+    errs = vd.family_near_dups(its, seeds, LIM["near_dup_cosine"])
+    assert any("f__02.json: observation too close to its seed" in e for e in errs)
+    assert any("same-family" in e and "f__00" in e and "f__01" in e for e in errs) and len(errs) == 2

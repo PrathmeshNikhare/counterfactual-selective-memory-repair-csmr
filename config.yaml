@@ -140,3 +140,18 @@ dataset:
   persistence_max: 5
   near_dup_cosine: 0.92   # MiniLM cosine above this = near-duplicate text
   scenarios_per_family: {test: 17, val: 13, train: 18}   # x 18 / 8 / 34 families = 306 / 104 / 612
+  # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
+  generator_model: "qwen/qwen3.8-27b"     # different family from the pipeline's gpt-oss
+  validator_model: "openai/gpt-oss-120b"
+  generator_max_tokens: 5000   # Groq counts prompt + max_tokens against the 8000 TPM limit
+  validator_max_tokens: 4500
+  max_regenerations: 3         # redrafts after a rejection; then the scenario is logged as failed
+  hard_negatives: [8, 12]      # accepted range; the generator is asked for the midpoint
+  eval_questions: [4, 6]       # seed questions (rewritten) + new ones on generated hard negatives
+  obs_dates: ["2025-01-01", "2026-10-31"]   # observation date drawn uniformly from this range
+  obs_hours: [8, 22]
+  history_days: [120, 720]     # stored memories span this many days before the observation
+  sessions: [6, 14]            # memories are spread over this many conversation sessions
+  session_minutes: 90          # max offset of a memory within its session
+  persistence_days: [1, 45]    # persistence memories fall this many days after the observation
+  feedback_max: 8              # rejection reasons passed back to the generator on a redraft
