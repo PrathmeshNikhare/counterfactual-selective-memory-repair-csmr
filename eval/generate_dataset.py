@@ -437,6 +437,10 @@ def run(out: Path, jobs: list[tuple[str, int, str]], fams: dict, split_of: dict,
     def siblings(fid):
         return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob(f"*/{fid}__*.json"))]
 
+    gen = cfg["dataset"]["generator_model"]
+    if mixed := sorted({json.loads(p.read_text(encoding="utf-8"))["generation"]["generator_model"]
+                        for p in out.glob("*/*.json")} - {gen}):
+        raise SystemExit(f"{out} already has scenarios from generator {mixed}; one generator per dataset, not {gen!r}")
     ctx = {"cfg": cfg, "split_of": split_of, "seed_version": seed_version, "siblings": siblings,
            "ref": vd.reference_texts()}
     done = 0

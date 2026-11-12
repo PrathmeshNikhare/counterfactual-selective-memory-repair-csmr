@@ -204,3 +204,11 @@ def test_validator_prompt_hides_nothing_needed_and_marks_dependents(fake, tmp_pa
     _run(tmp_path)
     p = [p for m, p in fake["calls"] if m == DS["validator_model"]][0]
     assert "dependent" in p and "[REVOKE]" in p and all(x in p for x in FAMS[FAM]["forbidden"])
+
+
+def test_refuses_to_mix_generators(fake, tmp_path):
+    _run(tmp_path)
+    other = load_config(overrides=["dataset.generator_model=some-other-model"])
+    jobs = gd.plan_jobs(FAMS, SPLIT_OF, ["test"], ["two_hop__devices"], 1, other, "1/1")
+    with pytest.raises(SystemExit, match="one generator per dataset"):
+        gd.run(tmp_path / "out", jobs, FAMS, SPLIT_OF, VERSION, other)

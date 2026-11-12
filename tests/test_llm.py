@@ -122,3 +122,47 @@ def test_daily_quota_raises_clear_error_without_retrying(monkeypatch):
     monkeypatch.setattr(llm, "_client", _client(errs))
     with pytest.raises(llm.QuotaExhausted, match="Daily LLM quota exhausted - resume later; cached calls are kept"):
         llm._complete("m", None, "p", False, 8, load_config())
+
+
+def test_endpoint_model_gets_own_client_params_and_pacing(monkeypatch):
+    from csmr.config import load_config
+    cfg = load_config()
+    cfg["llm"]["endpoints"] = {"g": {"base_url": "https://x.test/v1", "key_env": "G_KEY", "min_interval_s": 5,
+                                     "params": {"reasoning_effort": "low"}}}
+    monkeypatch.setenv("G_KEY", "k")
+    made, seen, sleeps = [], [], []
+
+    class FakeOpenAI:
+        def __init__(self, api_key, base_url):
+            made.append((api_key, base_url))
+            self.chat = type("H", (), {"completions": type("P", (), {"create": staticmethod(
+                lambda **kw: seen.append(kw) or _client([]).chat.completions.create())})()})()
+
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(llm, "_ep_clients", {})
+    monkeypatch.setattr(llm, "_last_request", {})
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    assert llm._complete("g", None, "p", False, 8, cfg) == "ok" and llm._complete("g", None, "q", False, 8, cfg) == "ok"
+    assert made == [("k", "https://x.test/v1")]  # one client, reused
+    assert seen[0]["reasoning_effort"] == "low" and len(sleeps) == 1 and 4 < sleeps[0] <= 5
+
+
+def test_endpoint_params_change_the_cache_key(fake, monkeypatch):
+    from csmr.config import load_config
+    cfg = load_config()
+    fake[0].extend(["a", "b"])
+    llm.call("p", model="g", cfg=cfg)
+    cfg["llm"]["endpoints"] = {"g": {"base_url": "u", "key_env": "K", "params": {"reasoning_effort": "low"}}}
+    llm.call("p", model="g", cfg=cfg)
+    assert llm.stats()["misses"] == 2
+
+
+def test_overloaded_503_is_retried(monkeypatch):
+    from csmr.config import load_config
+
+    class InternalServerError(Exception):
+        response = None
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm, "_client", _client([InternalServerError("503 high demand")]))
+    assert llm._complete("m", None, "p", False, 8, load_config()) == "ok"
