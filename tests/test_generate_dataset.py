@@ -1,6 +1,8 @@
 """eval/generate_dataset.py with the LLM and the embedder stubbed: gold comes from code, ids are shuffled, rejections
 redraft with reasons, resume and sharding work."""
+import csv
 import json
+import re
 import zlib
 
 import diskcache
@@ -44,22 +46,25 @@ def draft(fam, tag="a", n_hn=10, n_total=34, n_pers=4, n_newq=2):
 
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
-    """LLM stub: generator model -> draft (tag = how many generator calls so far), validator -> verdicts[i] in turn
-    (last one repeats). Returns the call log."""
+    """LLM stub: generator model -> one draft per SEED in the prompt (tag = generator calls so far + position),
+    validator -> verdicts[i] in turn (last one repeats); the validator call numbered quota_at raises QuotaExhausted.
+    Returns the call log."""
     monkeypatch.setattr(llm, "_cache", diskcache.Cache(str(tmp_path / "cache")))
     monkeypatch.setattr(vd, "embed", _emb)
     monkeypatch.setattr(gd, "embed", _emb)
     monkeypatch.setattr(vd, "reference_texts", lambda: ["a dev text"])
-    state = {"calls": [], "verdicts": [PASS]}
+    state = {"calls": [], "verdicts": [PASS], "quota_at": None}
 
     def _complete(model, system, prompt, json_mode, max_tokens, cfg):
         state["calls"].append((model, prompt))
         if model == DS["generator_model"]:
-            fid = next(f for f in FAMS if f"SEED family {f} " in prompt)
             n = sum(m == model for m, _ in state["calls"])
-            return json.dumps(draft(FAMS[fid], tag=f"{fid}-{n}"))
+            return json.dumps({"scenarios": [draft(FAMS[f], tag=f"{f}-{n}-{i}")
+                                             for i, f in enumerate(re.findall(r"SEED family (\S+) ", prompt))]})
         assert model == DS["validator_model"]
         n = sum(m == model for m, _ in state["calls"])
+        if n == state["quota_at"]:
+            raise llm.QuotaExhausted(llm.QUOTA_MSG)
         return json.dumps(state["verdicts"][min(n, len(state["verdicts"])) - 1])
 
     monkeypatch.setattr(llm, "_complete", _complete)
@@ -181,9 +186,45 @@ def test_resume_skips_existing(fake, tmp_path):
 
 
 def test_later_scenarios_avoid_earlier_specifics(fake, tmp_path):
-    _run(tmp_path, per_family=2)
+    _run(tmp_path, per_family=DS["scenarios_per_request"] + 1)  # two batches
     gen_prompts = [p for m, p in fake["calls"] if m == DS["generator_model"]]
-    assert "Earlier scenarios" not in gen_prompts[0] and f"Brand-{FAM}-1" in gen_prompts[1]
+    assert len(gen_prompts) == 2 and gen_prompts[0].count("=== SCENARIO") == DS["scenarios_per_request"]
+    assert "Earlier scenarios" not in gen_prompts[0] and f"Brand-{FAM}-1-0" in gen_prompts[1]
+
+
+THREE = [FAM, "weak_evidence__job", next(f for f in FAMS if SPLIT_OF[f] == "val")]
+
+
+def test_batch_is_one_request_and_only_rejects_are_redrafted(fake, tmp_path):
+    fake["verdicts"] = [PASS, {**PASS, "unsupported_answers": [{"id": "Q1", "reason": "wrong"}]}, PASS]
+    assert _run(tmp_path, THREE) == 3
+    gen_prompts = [p for m, p in fake["calls"] if m == DS["generator_model"]]
+    assert len(gen_prompts) == 2 and gen_prompts[0].count("=== SCENARIO") == 3
+    assert gen_prompts[1].count("=== SCENARIO") == 1 and "wrong" in gen_prompts[1]
+    redrafted = re.search(r"SEED family (\S+) ", gen_prompts[1]).group(1)
+    logs = {f: (tmp_path / "out" / "log" / f"{f}__00.jsonl").read_text("utf-8").count("\n") for f in THREE}
+    assert logs[redrafted] == 2 and sum(logs.values()) == 4
+
+
+def test_quota_stop_mid_batch_resumes_from_cache(fake, tmp_path):
+    fake["quota_at"] = 2  # validator quota runs out on the batch's second scenario
+    with pytest.raises(SystemExit, match="rerun the same command"):
+        _run(tmp_path, THREE)
+    assert not list((tmp_path / "out").glob("*/*.json"))
+    fake["quota_at"] = None
+    assert _run(tmp_path, THREE) == 3
+    assert sum(m == DS["generator_model"] for m, _ in fake["calls"]) == 1  # the draft came from the cache
+
+
+def test_verification_csv_lists_test_scenarios_only(fake, tmp_path):
+    _run(tmp_path, THREE)
+    [path] = (tmp_path / "out" / "verify").glob("test_*.csv")
+    rows = list(csv.DictReader(path.open(encoding="utf-8-sig")))
+    assert {r["scenario"] for r in rows} == {f"{f}__00" for f in THREE if SPLIT_OF[f] == "test"} == {f"{FAM}__00"}
+    s = json.loads((tmp_path / "out" / "test" / f"{FAM}__00.json").read_text(encoding="utf-8"))
+    mine = [r for r in rows if r["scenario"] == s["id"]]
+    assert len(mine) == 1 + len(s["memories"]) + len(s["gold"]["persistence_memories"]) + len(s["gold"]["eval_questions"])
+    assert mine[0]["item"] == "observation" and any(r["label"] == "REVOKE (root)" for r in mine)
 
 
 def test_quota_stops_run(fake, tmp_path, monkeypatch):

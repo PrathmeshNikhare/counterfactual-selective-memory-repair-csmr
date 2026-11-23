@@ -13,6 +13,7 @@ llm:
   endpoints:   # model -> its own OpenAI-compatible endpoint (key from env var key_env); others use LLM_BASE_URL / LLM_API_KEY
     gemini-3.6-flash: {base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", key_env: GEMINI_API_KEY,
                        min_interval_s: 12}   # free tier ~5 requests/minute
+    openai/gpt-oss-120b: {params: {reasoning_effort: low}}   # dataset validator; no base_url = LLM_BASE_URL (Groq)
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
 
@@ -146,7 +147,8 @@ dataset:
   # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
   generator_model: "gemini-3.6-flash"     # Google AI Studio (llm.endpoints); ONE generator for the whole dataset
   validator_model: "openai/gpt-oss-120b"  # Groq
-  generator_max_tokens: 16000  # Gemini counts thinking tokens in max_tokens
+  scenarios_per_request: 3     # scenarios drafted per generator request (redrafts of a batch's rejects share one too)
+  generator_max_tokens: 60000  # per request; Gemini counts thinking tokens in max_tokens
   validator_max_tokens: 4500
   max_regenerations: 3         # redrafts after a rejection; then the scenario is logged as failed
   hard_negatives: [8, 12]      # accepted range; the generator is asked for the midpoint

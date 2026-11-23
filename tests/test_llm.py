@@ -166,3 +166,23 @@ def test_overloaded_503_is_retried(monkeypatch):
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     monkeypatch.setattr(llm, "_client", _client([InternalServerError("503 high demand")]))
     assert llm._complete("m", None, "p", False, 8, load_config()) == "ok"
+
+
+def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatch):
+    from csmr.config import load_config
+    cfg = load_config()
+    cfg["llm"]["endpoints"] = {"v": {"params": {"reasoning_effort": "low"}}}
+    seen = []
+    usage = type("U", (), {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})()
+
+    def create(**kw):
+        seen.append(kw)
+        r = _client([]).chat.completions.create()
+        r.usage = usage
+        return r
+    monkeypatch.setattr(llm, "_client", type("C", (), {"chat": type("H", (), {"completions": type(
+        "P", (), {"create": staticmethod(create)})()})()})())
+    monkeypatch.setattr(llm, "usage_log", [])
+    assert llm._complete("v", None, "p", False, 8, cfg) == "ok"
+    assert seen[0]["reasoning_effort"] == "low"
+    assert llm.usage_log == [{"model": "v", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}]

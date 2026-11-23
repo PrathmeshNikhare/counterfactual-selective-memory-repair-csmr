@@ -21,6 +21,7 @@ _cache: diskcache.Cache | None = None
 _client = None  # default endpoint (LLM_BASE_URL)
 _ep_clients: dict = {}  # (base_url, key_env) -> client, for models listed in llm.endpoints
 _last_request: dict[str, float] = {}  # model -> monotonic time of its last request (llm.endpoints min_interval_s)
+usage_log: list[dict] = []  # one entry per API response: model + token counts (callers slice it to attribute usage)
 _JSON_NUDGE = "Return valid JSON only."
 _SHAPE_NUDGE = "\nReturn exactly the JSON object described above."  # changes the prompt so the disk cache is not hit again
 
@@ -65,12 +66,13 @@ def _retry_wait(e: Exception, attempt: int, cfg: dict) -> float:
 
 
 def _get_client(ep: dict | None):
-    """Default client from LLM_API_KEY / LLM_BASE_URL, or one per configured endpoint (llm.endpoints[model])."""
+    """Default client from LLM_API_KEY / LLM_BASE_URL, or one per configured endpoint (llm.endpoints[model]); an
+    endpoint entry without base_url only adds params / pacing and uses the default client."""
     global _client
     from openai import OpenAI
 
     load_dotenv(ROOT / ".env")
-    if ep is None:
+    if ep is None or "base_url" not in ep:
         if _client is None:
             _client = OpenAI(api_key=os.environ["LLM_API_KEY"], base_url=os.environ.get("LLM_BASE_URL"))
         return _client
@@ -102,12 +104,15 @@ def _complete(model: str, system: str | None, prompt: str, json_mode: bool, max_
             r = client.chat.completions.create(
                 model=model, messages=messages, temperature=cfg["temperature"], max_tokens=max_tokens, **kw
             )
+            u = getattr(r, "usage", None)
+            usage_log.append({"model": model, **{k: getattr(u, k, None) for k in
+                                                 ("prompt_tokens", "completion_tokens", "total_tokens")}})
             return r.choices[0].message.content or ""
         except Exception as e:  # back off on rate limits and provider overload (503 -> InternalServerError)
             if type(e).__name__ not in ("RateLimitError", "InternalServerError"):
                 raise
             if any(re.search(p, str(e), re.I) for p in cfg["quota_patterns"]):
-                raise QuotaExhausted(QUOTA_MSG) from e
+                raise QuotaExhausted(f"{QUOTA_MSG} [{model}: {str(e)[:700]}]") from e
             if attempt == cfg["max_retries"]:
                 raise
             time.sleep(_retry_wait(e, attempt, cfg))

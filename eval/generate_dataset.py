@@ -1,20 +1,24 @@
 """Generate benchmark scenarios from data/seeds/seeds.json (docs/DATASET_NOTE.md). Eval-only code: it writes gold.
 
   python eval/generate_dataset.py --out data/pilot --per-family 1          # pilot: 1 scenario per family
-  python eval/generate_dataset.py --splits test --shard 2/4 --env-file .env.b
-  python eval/generate_dataset.py --out data/pilot --summary               # rejection report only
+  python eval/generate_dataset.py --splits test --shard 2/2 --env-file .env.groq2   # validator key per shard
+  python eval/generate_dataset.py --out data/pilot --summary               # rejection + token report only
 
-Per (family f, index k): the generator model (config dataset.generator_model) rewrites f's core memories and
+Scenarios are drafted dataset.scenarios_per_request at a time (one generator request; rejected ones are redrafted
+together). Per (family f, index k): the generator model (config dataset.generator_model) rewrites f's core memories and
 observation with new specifics, and adds hard negatives, fillers, persistence memories and eval questions. Gold labels
 come from this code, never from the generator: core memories keep the seed's labels and dependencies, everything added
 is KEEP, `pending` is set from the labels. The code shuffles the memories, renumbers them M1..Mn and dates them. A draft
 is checked by code (eval/validate_dataset.py rules, near-copies of the seed or of earlier scenarios of f), then by the
 validator model (dataset.validator_model); a rejected draft is redrafted with the reasons, at most
 dataset.max_regenerations times. Output: <out>/<split>/<family>__<k>.json; per-scenario attempt log:
-<out>/log/<family>__<k>.jsonl. Existing scenarios are skipped, so a rerun resumes (LLM calls are cached)."""
+<out>/log/<family>__<k>.jsonl; token usage per API request: <out>/log/requests.jsonl; each test scenario written
+today is appended to <out>/verify/test_<date>.csv for human verification. Existing scenarios are skipped, so a rerun
+(e.g. after a daily-quota stop) resumes (LLM calls are cached)."""
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -44,21 +48,11 @@ CHECKS = {"keep_affected": "a", "unsupported_answers": "b", "forbidden_violation
 GEN_SYSTEM = ("You write synthetic benchmark data for testing how an AI assistant's long-term memory handles a change "
               "in the user's life. You follow the requested JSON shape exactly and return JSON only.")
 
-GEN_PROMPT = """Turn the SEED below into a NEW scenario with the same structure, and pad it into a full memory store.
+GEN_PROMPT = """Below are {n} scenario specs, each with a SEED. Turn each SEED into a NEW scenario with the same
+structure, and pad it into a full memory store. The scenarios are independent and must not share names, places, brands
+or other specifics with each other.
 
-SEED family {family_id} (category {category}, domain {domain})
-Pattern: {pattern}
-Observation (source: {obs_source}): "{obs_text}"
-Core memories (id, role, label; labels are fixed, you do not choose them):
-{core}
-Dependencies (memory -> memory that relies on it): {deps}
-Eval questions:
-{questions}
-
-The new observation is said on {obs_date} ({weekday}). The stored memories were said during the {history_days} days
-before it.
-
-Write:
+For each scenario write:
 1. "observation" and "core_memories": rewrite the observation and EVERY seed core memory (same ids) with NEW
    specifics: other names, places, brands, models, employers, amounts, schedules and details than the seed. Not a
    paraphrase: it must read as a different person's life with the same structure. Each memory keeps its role and its
@@ -70,41 +64,60 @@ Write:
    kind of speaker. It must NOT state what happens to the dependents (e.g. how the user will now get to work): that
    has to be inferred. For a core memory whose seed entity is not "user" (a named person or pet), give the new name
    as its "entity"; otherwise "entity" is "user".
-2. "hard_negatives": exactly {n_hn} new memories, ids H1..H{n_hn}. {hn_guidance}
-   Kind of thing (do not copy): {hn_examples}
-3. "fillers": exactly {n_fill} new background memories, ids F1..F{n_fill}: other parts of the user's life (food,
-   hobbies, family, health, travel, media, work, money, ...), unrelated to the change, one distinct fact each.
-4. "persistence_memories": exactly {n_pers} memories said AFTER the observation, ids P1..P{n_pers}. No dates in
-   their text (their dates are assigned separately).
-   {pers_guidance} Kind of thing (do not copy): {pers_examples}
+2. "hard_negatives": exactly the number its spec asks for, ids H1, H2, ... Follow its hard-negative guidance.
+3. "fillers": exactly the number asked, ids F1, F2, ...: other parts of the user's life (food, hobbies, family,
+   health, travel, media, work, money, ...), unrelated to the change, one distinct fact each.
+4. "persistence_memories": exactly the number asked, said AFTER the observation, ids P1, P2, ... No dates in their
+   text (their dates are assigned separately). Follow its persistence guidance.
 5. "seed_questions": rewrite each seed eval question (same index) and its gold answer for the new specifics, keeping
    what the answer says about the change. Gold answer conventions: a VERIFY memory's answer is its plain stored value,
    no hedge; a changed memory whose new value is not stated gets "Not stated; <why the old value no longer holds>"; a
    CONDITIONAL memory's answer gives the normal value plus the temporary exception and when it ends; a REVISE root
    gives the new value.
-6. "new_questions": exactly {n_newq} questions about your hard negatives, each answered by one or two of them
-   ("depends_on": their H ids). The gold answer is the stored fact (the change does not affect it).
+6. "new_questions": exactly the number asked, questions about your hard negatives, each answered by one or two of
+   them ("depends_on": their H ids). The gold answer is the stored fact (the change does not affect it).
 
-Never put this in a hard negative, filler or persistence memory (the change would affect it):
-{forbidden}
+Never put a scenario's forbidden content in its hard negatives, fillers or persistence memories (the change would
+affect it). Examples in a spec show the kind of thing; do not copy them.
 
 Every memory is one short third-person sentence ("The user ..."), one fact, distinct from every other memory (no two
 say the same thing). Make hard negatives and fillers specific to this person (named places, people, items, amounts),
 not stock facts any user could have ("The user plays the guitar on weekends"). No stored memory mentions the change. "attribute" is a short snake_case label; "source" is
 "user" unless the fact clearly came from an app or tool ("tool") or from another person ("third_party").
-{avoid}{feedback}
-Return JSON:
-{{"specifics": ["the new names, places and brands you used"],
- "observation": "...",
- "core_memories": [{{"id": "M1", "text": "...", "entity": "user"}}],
- "hard_negatives": [{{"id": "H1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
- "fillers": [{{"id": "F1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
- "persistence_memories": [{{"id": "P1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
- "seed_questions": [{{"index": 0, "q": "...", "gold_answer": "..."}}],
- "new_questions": [{{"q": "...", "gold_answer": "...", "depends_on": ["H1"]}}]}}"""
 
-AVOID = "\nEarlier scenarios of this family already used these; pick different ones: {items}\n"
-FEEDBACK = "\nA previous draft was rejected for these reasons; fix them:\n{items}\n"
+{specs}
+
+Return JSON with one entry per scenario, in spec order:
+{{"scenarios": [
+ {{"scenario": 1,
+  "specifics": ["the new names, places and brands you used"],
+  "observation": "...",
+  "core_memories": [{{"id": "M1", "text": "...", "entity": "user"}}],
+  "hard_negatives": [{{"id": "H1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
+  "fillers": [{{"id": "F1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
+  "persistence_memories": [{{"id": "P1", "text": "...", "entity": "user", "attribute": "...", "source": "user"}}],
+  "seed_questions": [{{"index": 0, "q": "...", "gold_answer": "..."}}],
+  "new_questions": [{{"q": "...", "gold_answer": "...", "depends_on": ["H1"]}}]}}]}}"""
+
+SPEC = """=== SCENARIO {n} ===
+SEED family {family_id} (category {category}, domain {domain})
+Pattern: {pattern}
+Observation (source: {obs_source}): "{obs_text}"
+Core memories (id, role, label; labels are fixed, you do not choose them):
+{core}
+Dependencies (memory -> memory that relies on it): {deps}
+Eval questions:
+{questions}
+The new observation is said on {obs_date} ({weekday}). The stored memories were said during the {history_days} days
+before it.
+Sizes: exactly {n_hn} hard_negatives, {n_fill} fillers, {n_pers} persistence_memories, {n_newq} new_questions.
+Hard negatives: {hn_guidance} Examples: {hn_examples}
+Persistence memories: {pers_guidance} Examples: {pers_examples}
+Forbidden in its hard negatives, fillers and persistence memories:
+{forbidden}{avoid}{feedback}"""
+
+AVOID = "\nEarlier scenarios of this family already used these; pick different ones: {items}"
+FEEDBACK = "\nA previous draft of this scenario was rejected for these reasons; fix them:\n{items}"
 
 VAL_SYSTEM = ("You audit synthetic benchmark scenarios for an AI assistant's long-term memory. You are strict about "
               "real problems and do not flag far-fetched readings. Return JSON only.")
@@ -150,7 +163,7 @@ Return JSON (empty lists when a check passes):
  "label_problems": [{{"id": "M1", "reason": "..."}}]}}"""
 
 
-PROMPT_SHA = hashlib.sha256("\n".join((GEN_SYSTEM, GEN_PROMPT, AVOID, FEEDBACK, VAL_SYSTEM, VAL_PROMPT)).encode()
+PROMPT_SHA = hashlib.sha256("\n".join((GEN_SYSTEM, GEN_PROMPT, SPEC, AVOID, FEEDBACK, VAL_SYSTEM, VAL_PROMPT)).encode()
                             ).hexdigest()[:16]  # recorded per scenario: which prompt version made it
 
 
@@ -208,15 +221,20 @@ def _bullets(xs) -> str:
     return "\n".join(f"- {x}" for x in xs)
 
 
-def gen_prompt(fam: dict, plan: dict, avoid: list[str], feedback: list[str]) -> str:
+def gen_prompt(specs: list[tuple[dict, dict, list[str], list[str]]]) -> str:
+    """One generator request for several scenarios, each given as (family, plan, avoid, feedback)."""
+    return GEN_PROMPT.format(n=len(specs), specs="\n\n".join(spec(n, *x) for n, x in enumerate(specs, 1)))
+
+
+def spec(n: int, fam: dict, plan: dict, avoid: list[str], feedback: list[str]) -> str:
     core = "\n".join(f'{m["id"]} ({m["role"]}, {m["gold_action"]}; entity "{m["entity"]}"; source {m["source"]}): '
                      f'"{m["text"]}"' for m in fam["core_memories"])
     label = {m["id"]: m["gold_action"] for m in fam["core_memories"]}
     qs = "\n".join(f'{i} (about {", ".join(f"{d} [{label[d]}]" for d in q["depends_on"])}): "{q["q"]}" -> '
                    f'"{q["gold_answer"]}"' for i, q in enumerate(fam["eval_questions"]))
     obs = datetime.fromisoformat(plan["obs_time"])
-    return GEN_PROMPT.format(
-        family_id=fam["family_id"], category=fam["category"], domain=fam["domain"], pattern=fam["pattern"],
+    return SPEC.format(
+        n=n, family_id=fam["family_id"], category=fam["category"], domain=fam["domain"], pattern=fam["pattern"],
         obs_source=fam["observation"]["source"], obs_text=fam["observation"]["text"], core=core,
         deps=", ".join(f"{a} -> {b}" for a, b in fam["dependencies"]) or "none", questions=qs,
         obs_date=obs.date().isoformat(), weekday=obs.strftime("%A"), history_days=plan["history_days"],
@@ -417,41 +435,94 @@ def _write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def generate_one(fam: dict, k: int, split: str, ctx: dict) -> tuple[dict | None, list[dict]]:
-    """Draft -> code checks -> validator, redrafting with the reasons. Returns (scenario or None, attempt log)."""
-    cfg = ctx["cfg"]
-    ds = cfg["dataset"]
-    plan = make_plan(fam, k, cfg)
-    sid = scenario_id(fam["family_id"], k)
-    siblings = [s for s in ctx["siblings"](fam["family_id"]) if s["generation"]["index"] < k]
-    avoid = list(dict.fromkeys(x for s in siblings for x in s["generation"]["specifics"]))
-    meta = {"generator_model": ds["generator_model"], "validator_model": ds["validator_model"],
-            "seed_version": ctx["seed_version"], "seed_sha": family_sha(fam),
-            "n_seed_questions": len(fam["eval_questions"]), "prompt_sha": PROMPT_SHA}
-    log, feedback = [], []
+def generate_batch(batch: list[tuple[str, int, str]], ctx: dict) -> list[tuple[dict | None, list[dict]]]:
+    """Draft -> code checks -> validator for several scenarios drafted in ONE generator request; the rejected ones are
+    redrafted together, each with its reasons. Returns (scenario or None, attempt log) per job. Depends only on files
+    on disk before the batch and on the LLM cache, so a batch cut short by a quota stop replays from cache."""
+    cfg, ds = ctx["cfg"], ctx["cfg"]["dataset"]
+    items = []
+    for fid, k, split in batch:
+        fam = ctx["fams"][fid]
+        k0 = min(k_ for f_, k_, _ in batch if f_ == fid)  # earlier scenarios = written before this batch
+        earlier = [s for s in ctx["siblings"](fid) if s["generation"]["index"] < k0]
+        items.append({"fid": fid, "k": k, "split": split, "fam": fam, "plan": make_plan(fam, k, cfg),
+                      "earlier": earlier, "feedback": [], "log": [], "scen": None,
+                      "avoid": list(dict.fromkeys(x for s in earlier for x in s["generation"]["specifics"])),
+                      "meta": {"generator_model": ds["generator_model"], "validator_model": ds["validator_model"],
+                               "seed_version": ctx["seed_version"], "seed_sha": family_sha(fam),
+                               "n_seed_questions": len(fam["eval_questions"]), "prompt_sha": PROMPT_SHA}})
+    pending = items
     for attempt in range(ds["max_regenerations"] + 1):
-        raw = llm.try_json_valid(gen_prompt(fam, plan, avoid, feedback), lambda x: isinstance(x, dict),
+        if not pending:
+            break
+        n0 = len(llm.usage_log)
+        raw = llm.try_json_valid(gen_prompt([(it["fam"], it["plan"], it["avoid"], it["feedback"]) for it in pending]),
+                                 lambda x: isinstance(x.get("scenarios"), list) and len(x["scenarios"]) == len(pending),
                                  system=GEN_SYSTEM, model=ds["generator_model"], max_tokens=ds["generator_max_tokens"],
                                  cfg=cfg)
-        d, problems = parse_draft(fam, raw, cfg) if raw else (None, ["the draft was not valid JSON"])
-        stage, checks, ignored = "draft", None, []
-        if d:
-            scen, draft_id = assemble(fam, d, plan, k, {**meta, "attempts": attempt + 1})
-            problems, stage = code_checks(scen, d, fam, split, ctx["split_of"], ctx["ref"], siblings, cfg), "code"
-        if not problems:
-            v = llm.try_json_valid(val_prompt(scen, fam), _verdict_ok, system=VAL_SYSTEM, model=ds["validator_model"],
-                                   max_tokens=ds["validator_max_tokens"], cfg=cfg)
-            stage = "validator"
-            problems, ignored = validator_reasons(v, scen, draft_id) if v else (
-                ["(validator gave no usable verdict)"], [])
-            checks = Counter(r[1] for r in problems if r[0] == "(") if v else None
-            checks = {c: checks[c] for c in CHECKS.values()} if v else None
-        log.append({"scenario": sid, "family": fam["family_id"], "attempt": attempt, "stage": stage,
-                    "accepted": not problems, "checks": checks, "reasons": problems, "ignored": ignored})
-        if not problems:
-            return scen, log
-        feedback = problems[:ds["feedback_max"]]
-    return None, log
+        ctx["requests"] += [{"kind": "generate", "scenarios": [scenario_id(it["fid"], it["k"]) for it in pending], **u}
+                            for u in llm.usage_log[n0:]]
+        for it, r in zip(pending, raw["scenarios"] if raw else [None] * len(pending)):
+            _check(it, r if isinstance(r, dict) else None, attempt, items, ctx)
+        pending = [it for it in pending if not it["scen"]]
+    return [(it["scen"], it["log"]) for it in items]
+
+
+def _check(it: dict, raw: dict | None, attempt: int, items: list[dict], ctx: dict) -> None:
+    """Code checks, then the validator, on one drafted scenario: sets it["scen"] if accepted, else it["feedback"]."""
+    cfg, fam, sid = ctx["cfg"], it["fam"], scenario_id(it["fid"], it["k"])
+    ds = cfg["dataset"]
+    siblings = it["earlier"] + [x["scen"] for x in items if x["scen"] and x["fid"] == it["fid"] and x["k"] < it["k"]]
+    d, problems = parse_draft(fam, raw, cfg) if raw else (None, ["the draft was not valid JSON"])
+    stage, checks, ignored = "draft", None, []
+    if d:
+        scen, draft_id = assemble(fam, d, it["plan"], it["k"], {**it["meta"], "attempts": attempt + 1})
+        problems, stage = code_checks(scen, d, fam, it["split"], ctx["split_of"], ctx["ref"], siblings, cfg), "code"
+    if not problems:
+        n0 = len(llm.usage_log)
+        v = llm.try_json_valid(val_prompt(scen, fam), _verdict_ok, system=VAL_SYSTEM, model=ds["validator_model"],
+                               max_tokens=ds["validator_max_tokens"], cfg=cfg)
+        ctx["requests"] += [{"kind": "validate", "scenarios": [sid], **u} for u in llm.usage_log[n0:]]
+        stage = "validator"
+        problems, ignored = validator_reasons(v, scen, draft_id) if v else (["(validator gave no usable verdict)"], [])
+        checks = Counter(r[1] for r in problems if r[0] == "(") if v else None
+        checks = {c: checks[c] for c in CHECKS.values()} if v else None
+    it["log"].append({"scenario": sid, "family": it["fid"], "attempt": attempt, "stage": stage,
+                      "accepted": not problems, "checks": checks, "reasons": problems, "ignored": ignored})
+    if problems:
+        it["feedback"] = problems[:ds["feedback_max"]]
+    else:
+        it["scen"] = scen
+
+
+VERIFY_COLS = ["scenario", "item", "label", "text", "gold_answer", "depends_on", "ok", "note"]
+
+
+def verify_rows(scen: dict) -> list[dict]:
+    """Rows a human checks for one test scenario: observation, memories with gold labels, later memories, questions.
+    'ok' and 'note' are left blank for the reviewer."""
+    g, sid = scen["gold"], scen["id"]
+    rows = [{"scenario": sid, "item": "observation", "label": scen["observation"]["source"],
+             "text": scen["observation"]["text"]}]
+    rows += [{"scenario": sid, "item": m["id"], "label": f'{g["actions"][m["id"]]} ({g["roles"][m["id"]]})',
+              "text": m["text"]} for m in sorted(scen["memories"], key=lambda m: int(m["id"][1:]))]
+    rows += [{"scenario": sid, "item": p["id"], "label": "later", "text": p["text"]} for p in g["persistence_memories"]]
+    rows += [{"scenario": sid, "item": f"Q{n}", "label": "pending" * bool(q.get("pending")), "text": q["q"],
+              "gold_answer": q["gold_answer"], "depends_on": " ".join(q["depends_on"])}
+             for n, q in enumerate(g["eval_questions"], 1)]
+    return rows
+
+
+def append_verify(out: Path, scen: dict) -> None:
+    """Append a newly written test scenario to <out>/verify/test_<today>.csv: one file per day for human review."""
+    path = out / "verify" / f"test_{datetime.now().date().isoformat()}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    with path.open("a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:  # BOM once, for Excel
+        w = csv.DictWriter(f, VERIFY_COLS)
+        if new:
+            w.writeheader()
+        w.writerows(verify_rows(scen))
 
 
 def plan_jobs(fams: dict, split_of: dict, splits: list[str], only: list[str] | None, per_family: int | None,
@@ -472,36 +543,50 @@ def run(out: Path, jobs: list[tuple[str, int, str]], fams: dict, split_of: dict,
     if mixed := sorted({json.loads(p.read_text(encoding="utf-8"))["generation"]["generator_model"]
                         for p in out.glob("*/*.json")} - {gen}):
         raise SystemExit(f"{out} already has scenarios from generator {mixed}; one generator per dataset, not {gen!r}")
-    ctx = {"cfg": cfg, "split_of": split_of, "seed_version": seed_version, "siblings": siblings,
-           "ref": vd.reference_texts()}
-    done = 0
-    for fid, k, split in jobs:
-        sid = scenario_id(fid, k)
-        path = out / split / f"{sid}.json"
-        if path.exists():
+    ctx = {"cfg": cfg, "fams": fams, "split_of": split_of, "seed_version": seed_version, "siblings": siblings,
+           "ref": vd.reference_texts(), "requests": []}
+    n, done = cfg["dataset"]["scenarios_per_request"], 0
+    for batch in (jobs[i:i + n] for i in range(0, len(jobs), n)):  # fixed chunks, so a resumed batch hits the cache
+        ids = [scenario_id(fid, k) for fid, k, _ in batch]
+        paths = [out / split / f"{sid}.json" for sid, (_, _, split) in zip(ids, batch)]
+        if all(p.exists() for p in paths):
             continue
         try:
-            scen, log = generate_one(fams[fid], k, split, ctx)
+            results = generate_batch(batch, ctx)
         except llm.QuotaExhausted as e:
-            raise SystemExit(f"{e}. Stopped at {sid} after {done} new scenarios; rerun the same command to resume.")
-        except Exception as e:  # one bad scenario must not stop the run
+            raise SystemExit(f"{e}. Stopped at {ids} after {done} new scenarios; rerun the same command to resume.")
+        except Exception as e:  # one bad batch must not stop the run
             out.mkdir(parents=True, exist_ok=True)
             with (out / "errors.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"scenario": sid, "error": repr(e), "traceback": traceback.format_exc()}) + "\n")
-            print(f"ERROR {sid}: {e!r}", file=sys.stderr)
+                f.write(json.dumps({"scenarios": ids, "error": repr(e), "traceback": traceback.format_exc()}) + "\n")
+            print(f"ERROR {ids}: {e!r}", file=sys.stderr)
             continue
-        _write(out / "log" / f"{sid}.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in log))
-        if scen:
-            _write(path, json.dumps(scen, indent=2, ensure_ascii=False))
-            done += 1
-        print(f"{sid}: {'written' if scen else 'FAILED'} after {len(log)} attempt(s)", flush=True)
+        finally:  # token usage of every API request made, also when the batch stopped part-way
+            if ctx["requests"]:
+                stamp = datetime.now().isoformat(timespec="seconds")
+                (out / "log").mkdir(parents=True, exist_ok=True)
+                with (out / "log" / "requests.jsonl").open("a", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"time": stamp, **r}) + "\n" for r in ctx["requests"])
+                ctx["requests"].clear()
+        for sid, path, (scen, log) in zip(ids, paths, results):
+            if path.exists():  # written by an earlier, interrupted run of this batch
+                continue
+            _write(out / "log" / f"{sid}.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in log))
+            if scen:
+                _write(path, json.dumps(scen, indent=2, ensure_ascii=False))
+                if path.parent.name == "test":
+                    append_verify(out, scen)
+                done += 1
+            print(f"{sid}: {'written' if scen else 'FAILED'} after {len(log)} attempt(s)", flush=True)
     return done
 
 
 def summarize(out: Path) -> dict:
     """Rejection rate and reasons over <out>/log/*.jsonl."""
     logs = [[json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x]
-            for p in sorted((out / "log").glob("*.jsonl"))]
+            for p in sorted((out / "log").glob("*.jsonl")) if p.name != "requests.jsonl"]
+    req = out / "log" / "requests.jsonl"
+    reqs = [json.loads(x) for x in req.read_text(encoding="utf-8").splitlines() if x] if req.exists() else []
     attempts = [a for lg in logs for a in lg]
     rejected = [a for a in attempts if not a["accepted"]]
     return {"scenarios": len(logs), "accepted": sum(lg[-1]["accepted"] for lg in logs),
@@ -510,7 +595,18 @@ def summarize(out: Path) -> dict:
             "rejection_rate": round(len(rejected) / len(attempts), 3) if attempts else None,
             "rejected_by_stage": dict(Counter(a["stage"] for a in rejected)),
             "validator_checks_failed": dict(Counter(c for a in rejected for c, n in (a["checks"] or {}).items() if n)),
-            "failed": [lg[0]["scenario"] for lg in logs if not lg[-1]["accepted"]]}
+            "failed": [lg[0]["scenario"] for lg in logs if not lg[-1]["accepted"]],
+            "requests": {kind: _token_stats([r for r in reqs if r["kind"] == kind]) for kind in ("generate", "validate")}}
+
+
+def _token_stats(rs: list[dict]) -> dict:
+    """API requests of one kind (log/requests.jsonl): count, scenarios per request, mean / max tokens per request."""
+    out = {"n": len(rs), "scenarios_per_request": round(float(np.mean([len(r["scenarios"]) for r in rs])), 2)
+           if rs else None}
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        v = [r[k] for r in rs if r.get(k) is not None]
+        out[k] = {"mean": round(float(np.mean(v))), "max": max(v)} if v else None
+    return out
 
 
 def main(argv: list[str] | None = None) -> None:
