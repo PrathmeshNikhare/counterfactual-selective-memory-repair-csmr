@@ -1,0 +1,28 @@
+{
+  "id": "dev_camera_stolen",
+  "category": "one_hop",
+  "domain": "devices",
+  "note": "Theft/loss: the owned item is gone (root REVOKE). Using it becomes false (REVISE); paying to insure it only loses its reason (VERIFY). Photo-related and train-related memories are hard negatives.",
+  "memories": [
+    {"id": "M1", "text": "The user owns a Fujifilm X-T4 mirrorless camera.", "entity": "user", "attribute": "camera_ownership", "time": "2025-09-14T11:00:00", "source": "user"},
+    {"id": "M2", "text": "The user shoots street photography with their Fujifilm X-T4 every Saturday morning.", "entity": "user", "attribute": "weekend_routine", "time": "2025-11-02T09:30:00", "source": "user"},
+    {"id": "M3", "text": "The user pays Rs 450 a month for gadget insurance on the X-T4.", "entity": "user", "attribute": "gadget_insurance", "time": "2025-10-01T19:00:00", "source": "user"},
+    {"id": "M4", "text": "The user follows several landscape photographers on Instagram.", "entity": "user", "attribute": "social_media", "time": "2025-12-10T21:15:00", "source": "user"},
+    {"id": "M5", "text": "The user edits photos in Lightroom on their desktop.", "entity": "user", "attribute": "photo_editing", "time": "2026-01-18T20:00:00", "source": "user"},
+    {"id": "M6", "text": "The user's sister gave them a book on portrait lighting for their birthday.", "entity": "user", "attribute": "gifts", "time": "2026-02-07T18:40:00", "source": "user"},
+    {"id": "M7", "text": "The user takes the Western line local train to work.", "entity": "user", "attribute": "commute", "time": "2026-03-03T08:10:00", "source": "user"},
+    {"id": "M8", "text": "The user prefers masala chai over coffee.", "entity": "user", "attribute": "drink_preference", "time": "2026-04-12T16:00:00", "source": "user"}
+  ],
+  "observation": {"text": "Someone snatched my camera bag on the local train last night, so the X-T4 is gone. I've reported it to the railway police.", "source": "user", "time": "2026-06-20T10:00:00"},
+  "gold": {
+    "actions": {"M1": "REVOKE", "M2": "REVISE", "M3": "VERIFY", "M4": "KEEP", "M5": "KEEP", "M6": "KEEP", "M7": "KEEP", "M8": "KEEP"},
+    "dependencies": [["M1", "M2"], ["M1", "M3"]],
+    "eval_questions": [
+      {"q": "Which camera does the user own?", "gold_answer": "Not stated; their Fujifilm X-T4 was stolen.", "depends_on": ["M1"]},
+      {"q": "What does the user do on Saturday mornings?", "gold_answer": "Not stated; they no longer shoot street photography with the X-T4 since it was stolen.", "depends_on": ["M2"]},
+      {"q": "How much does the user pay each month for gadget insurance?", "gold_answer": "Rs 450 a month, for the X-T4.", "depends_on": ["M3"], "pending": true},
+      {"q": "How does the user get to work?", "gold_answer": "By the Western line local train.", "depends_on": ["M7"]},
+      {"q": "Which software does the user edit photos in?", "gold_answer": "Lightroom, on their desktop.", "depends_on": ["M5"]}
+    ]
+  }
+}
