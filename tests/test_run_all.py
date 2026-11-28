@@ -45,7 +45,7 @@ def test_resume_skips_done_files(env):
     calls, tmp = env
     assert _go() == 2 * len(DEV)
     rec = json.loads(next((tmp / "raw/t/dev/a").glob("*.json")).read_text())
-    assert {"final_actions", "trace", "metrics", "config_hash", "git_commit", "llm_stats"} <= rec.keys()
+    assert {"final_actions", "trace", "metrics", "config_hash", "git_commit", "llm_stats", "tokens"} <= rec.keys()
     calls.clear()
     assert _go() == 0 and calls == []
 

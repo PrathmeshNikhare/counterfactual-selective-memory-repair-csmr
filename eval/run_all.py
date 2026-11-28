@@ -82,12 +82,26 @@ def run_one(method: str, path: Path, cfg: dict) -> dict:
     """Run one method on a fresh store, then score it. Only observation + store reach the method."""
     sc = load_scenario(path)
     store = InMemoryAdapter(sc.memories)
+    n0 = len(llm.usage_log)
     trace = METHODS[method](sc.observation, store, cfg)
+    n1 = len(llm.usage_log)
     llm.reset_stats()  # from here on: the eval judge's calls, kept apart from the method's
     counts = scenario_metrics(Record(sc, trace.final_actions, trace, store), cfg)
     return {"method": method, "scenario": sc.id, "category": sc.meta.get("category"),
             "final_actions": trace.final_actions, "trace": trace.to_dict(), "metrics": counts,
-            "llm_stats": trace.llm_stats, "eval_llm_stats": llm.stats()}
+            "llm_stats": trace.llm_stats, "eval_llm_stats": llm.stats(),
+            "tokens": {"method": _tokens(llm.usage_log[n0:n1]), "eval": _tokens(llm.usage_log[n1:])}}
+
+
+def _tokens(us: list[dict]) -> dict:
+    """API requests (cache misses) and their summed token counts, per model (llm.usage_log entries)."""
+    out: dict = {}
+    for u in us:
+        t = out.setdefault(u["model"], {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0})
+        t["requests"] += 1
+        t["prompt_tokens"] += u.get("prompt_tokens") or 0
+        t["completion_tokens"] += u.get("completion_tokens") or 0
+    return out
 
 
 def _write(path: Path, obj: dict) -> None:

@@ -20,7 +20,11 @@ def call(prompt: str, *, system: str | None = None, json_mode: bool = False,
          model: str | None = None, max_tokens: int = 512) -> str | dict
 ```
 - OpenAI-compatible client; `LLM_API_KEY`, `LLM_BASE_URL` from `.env`; model from config.
-- temperature 0. Disk cache (`diskcache`) keyed by sha256(model + system + prompt + json_mode).
+- temperature 0. Disk cache (`diskcache`) keyed by sha256(model + system + prompt + json_mode + endpoint params).
+- **Reasoning effort `low`** for the pipeline / QA-judge model (openai/gpt-oss-20b): a fixed method setting, used for
+  every fit, val, test and ablation run and by every method (CSMR and baselines share `llm.model`). Set in
+  `config.yaml` → `llm.endpoints["openai/gpt-oss-20b"].params.reasoning_effort` before any fit/val run; not tuned or
+  compared against the default effort.
 - `json_mode=True`: parse JSON; on failure retry once with "Return valid JSON only."; then raise.
 - Count calls (cache hits vs misses) in a module-level counter → `stats()`; used for EvidenceCost and latency metrics. `prior_hits` = hits on replies cached before the last `reset_stats()` (an earlier run); 0 means the run was uncached (§14 wall time).
 - Exponential backoff on rate-limit errors.

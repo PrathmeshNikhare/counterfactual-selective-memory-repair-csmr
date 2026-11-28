@@ -6,6 +6,10 @@ will be generated later and placed in `data/generated/{train,val,test}/*.json`. 
 LLM quotas (Gemini generator, Groq validator / pipeline / eval); ablations run only `use_counterfactual` and
 `use_evidence`, on 3 scenarios per test family (`config.yaml` → `ablation_runs`, `ablation_per_family`), last and only
 if quota remains.
+All runs on this dataset use openai/gpt-oss-20b at reasoning effort `low` (fixed method setting, SPEC §1.2).
+`data/pilot/` holds 5 generator-test scenarios from test families (`one_hop__pet`, `two_hop__vehicle`,
+`three_hop__job`, `weak_evidence__health_habit`, `temporary_change__finances`); they are used only for token / call
+counts and are not part of the test set (never copied into `data/generated/`).
 
 It uses **exactly the same schema as `data/dev/*.json`**, so nothing in the pipeline changes when it arrives.
 

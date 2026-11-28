@@ -17,6 +17,7 @@ llm:
   endpoints:
     gemini-3.6-flash: {base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", key_env: GEMINI_API_KEY,
                        min_interval_s: 12, overload_retries: 2}   # free tier ~5 requests/minute
+    openai/gpt-oss-20b: {params: {reasoning_effort: low}}    # pipeline + QA judge: FIXED method setting (SPEC 1.2)
     openai/gpt-oss-120b: {params: {reasoning_effort: low}}   # dataset validator; no base_url = LLM_BASE_URL (Groq)
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
