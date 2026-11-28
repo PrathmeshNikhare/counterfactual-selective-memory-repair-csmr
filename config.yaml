@@ -17,14 +17,14 @@ llm:
   endpoints:
     gemini-3.6-flash: {base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", key_env: GEMINI_API_KEY,
                        min_interval_s: 12, overload_retries: 2}   # free tier ~5 requests/minute
-    openai/gpt-oss-20b: {params: {reasoning_effort: low}}    # pipeline + QA judge: FIXED method setting (SPEC 1.2)
+    openai/gpt-oss-20b: {params: {reasoning_effort: medium}} # pipeline + QA judge: FIXED method setting (SPEC 1.2); = Groq default
     # PAID ALTERNATIVE (prepared, not active). To use it, replace the line above with the entry below BEFORE fit train,
     # for ALL gpt-oss-20b work (fit train, val, tune, test, ablations, measure_cost). OpenRouter -> Groq provider only
     # (fallbacks off); needs OPENROUTER_API_KEY in .env; requests stop once the key has spent budget_usd. base_url is
     # in the config hash, so these runs never merge with Groq-free ones. Not an overlay: run_all takes one overlay,
     # and the test run needs config/tuned.yaml.
-    # openai/gpt-oss-20b: {base_url: "https://openrouter.ai/api/v1", key_env: OPENROUTER_API_KEY, budget_usd: 5.50,
-    #                      params: {reasoning_effort: low,
+    # openai/gpt-oss-20b: {base_url: "https://openrouter.ai/api/v1", key_env: OPENROUTER_API_KEY, budget_usd: 4.00,
+    #                      params: {reasoning_effort: medium,
     #                               extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
     openai/gpt-oss-120b: {params: {reasoning_effort: low}}   # dataset validator; no base_url = LLM_BASE_URL (Groq)
   max_tokens: 512       # default when a caller passes none

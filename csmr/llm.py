@@ -167,14 +167,24 @@ def _complete_json(model: str, system: str | None, prompt: str, max_tokens: int,
         raise
 
 
+def _cache_key(model: str, system: str | None, prompt: str, json_mode: bool, max_tokens: int, cfg: dict) -> str:
+    """Everything that can change the reply: model, messages, json mode, where the request goes (endpoint base_url,
+    else LLM_BASE_URL) and every request param (endpoint params incl. reasoning effort and provider routing,
+    temperature, max_tokens)."""
+    ep = cfg["llm"]["endpoints"].get(model) or {}
+    if "base_url" not in ep:
+        load_dotenv(ROOT / ".env")  # does not override an env var already set (e.g. by --env-file)
+    req = {"base_url": ep.get("base_url", os.environ.get("LLM_BASE_URL")), "params": ep.get("params"),
+           "temperature": cfg["llm"]["temperature"], "max_tokens": max_tokens}
+    return hashlib.sha256(json.dumps([model, system, prompt, json_mode, req], sort_keys=True).encode()).hexdigest()
+
+
 def call(prompt: str, *, system: str | None = None, json_mode: bool = False, model: str | None = None,
          max_tokens: int | None = None, cfg: dict | None = None) -> str | dict:
     cfg = cfg or load_config()
     model = model or cfg["llm"]["model"]
     max_tokens = max_tokens or cfg["llm"]["max_tokens"]
-    params = (cfg["llm"]["endpoints"].get(model) or {}).get("params")  # e.g. reasoning_effort: part of the request
-    key = hashlib.sha256(json.dumps([model, system, prompt, json_mode] + ([params] if params else []),
-                                    sort_keys=True).encode()).hexdigest()
+    key = _cache_key(model, system, prompt, json_mode, max_tokens, cfg)
     cache = _get_cache(cfg)
     _stats["calls"] += 1
     if key in cache:

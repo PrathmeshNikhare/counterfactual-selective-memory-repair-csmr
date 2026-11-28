@@ -158,6 +158,32 @@ def test_endpoint_params_change_the_cache_key(fake, monkeypatch):
     assert llm.stats()["misses"] == 2
 
 
+def test_cache_key_covers_destination_and_every_request_param(fake, monkeypatch):
+    import copy
+    from csmr.config import load_config
+    base = load_config()
+    base["llm"]["endpoints"] = {}
+    monkeypatch.setenv("LLM_BASE_URL", "https://a.test/v1")
+    fake[0].extend("abcdefgh")
+    llm.call("p", model="g", cfg=base)
+    llm.call("p", model="g", cfg=base)                     # identical request: hit
+    monkeypatch.setenv("LLM_BASE_URL", "https://b.test/v1")
+    llm.call("p", model="g", cfg=base)                     # default provider changed
+    llm.call("p", model="g", max_tokens=99, cfg=base)      # max_tokens
+    hot = copy.deepcopy(base)
+    hot["llm"]["temperature"] = 0.7
+    llm.call("p", model="g", cfg=hot)                      # temperature
+    routed = copy.deepcopy(base)
+    routed["llm"]["endpoints"] = {"g": {"params": {"extra_body": {"provider": {"order": ["groq"]}}}}}
+    llm.call("p", model="g", cfg=routed)                   # provider routing
+    routed["llm"]["endpoints"]["g"]["params"]["extra_body"]["provider"]["order"] = ["deepinfra"]
+    llm.call("p", model="g", cfg=routed)
+    own = copy.deepcopy(base)
+    own["llm"]["endpoints"] = {"g": {"base_url": "https://c.test/v1", "key_env": "K"}}
+    llm.call("p", model="g", cfg=own)                      # endpoint base_url
+    assert llm.stats()["hits"] == 1 and llm.stats()["misses"] == 7
+
+
 def test_overloaded_503_is_retried(monkeypatch):
     from csmr.config import load_config
 
