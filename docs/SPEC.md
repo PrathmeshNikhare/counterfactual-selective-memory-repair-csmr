@@ -54,6 +54,10 @@ def find_roots(delta: StateChange, obs: Observation, store, cfg=None) -> list[st
 - One LLM call, JSON mode. The response ALWAYS carries `entity, attribute, statement` (`statement` = third-person restatement of the observation, e.g. "The user sold their car.") and `"state_change": true|false`. When true it also carries `old, new, confidence, change_type, temporary` and becomes Δ. When false, Δ is `None` and `{entity, attribute, statement}` is returned as the **note** (`None` if the model omitted any of the three; `Trace.note`). A legacy nested `"state_change": {...}` object is accepted too.
   A state change needs some stored fact to become false or outdated: adding a new fact compatible with the stored ones is NOT a state change (few-shot from an unrelated domain: "I also enjoy hiking" when memory says "likes swimming" → false).
   `change_type` ∈ {`remove` (fact stops holding with no new value of the same kind: "I cancelled my Netflix subscription", "I stopped going to yoga classes"), `replace` (a new value of the same kind: "I switched my bank account to HDFC", "My favourite team is now Mumbai Indians")} — the prompt carries these as few-shot examples, which must never mirror dev/test scenarios; stored on `StateChange.change_type` (default `replace`).
+  Ending/replacing words count as a change whether or not stored memories are shown: sold, quit, moved, switched,
+  stopped, cancelled, and theft/loss (stolen, lost, snatched, pickpocketed, broke), including a thing that is gone
+  because what was stolen or lost contained it (few-shot outside all seed domains: a stolen guitar case with the guitar
+  inside → `guitar_ownership`, remove). Added before the dataset freeze; found during the pilot (docs/DEV_FINDINGS.md).
   Tentative / planned / hedged changes ("might", "planning to") are still extracted, with lower confidence; `null` only when the message changes no stored fact. Weak evidence is judged in Phase C, not here.
   Attribute should be a short snake_case key (e.g. `vehicle_ownership`, `employment`, `residence`).
   The prompt receives `known_attributes` (attribute keys already in the store) and must reuse one when it fits.

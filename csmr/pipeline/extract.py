@@ -32,8 +32,9 @@ BUT a new fact IS a state change when it makes ANY stored fact false, including 
 ("only", "no other", "never", "always", "just one"): check the new fact against those words in the stored memories.
 Return "state_change": false if the observation only repeats or confirms what the stored memories above already
 say, or only adds something compatible (a new preference, a plain fact with nothing to replace).
-If no stored memories are shown, judge from the wording: a message that ends or replaces an earlier state
-(sold, quit, moved, switched, stopped, cancelled) reports a change; a plain new like or fact does not.
+Whether or not stored memories are shown, a message that ends or replaces an earlier state (sold, quit, moved,
+switched, stopped, cancelled, stolen, lost, snatched, pickpocketed, broke) reports a change; a plain new like or fact
+does not. This includes a thing that is gone because what was stolen or lost contained it.
 Examples:
 - memory "The user goes to yoga every Sunday.", observation "I still go to yoga every Sunday."
   -> {{"entity": "user", "attribute": "yoga_routine", "statement": "The user goes to yoga every Sunday.", "state_change": false}}
@@ -41,6 +42,8 @@ Examples:
   -> {{"entity": "user", "attribute": "hobbies", "statement": "The user enjoys hiking.", "state_change": false}}
 - memory "The user has only one bank account.", observation "I opened a second account at SBI."
   -> {{"entity": "user", "attribute": "bank_accounts", "statement": "The user opened a second bank account at SBI.", "state_change": true, "old": "only one bank account", "new": "two bank accounts, including one at SBI", "confidence": 0.95, "change_type": "replace"}}
+- memory "The user plays a Yamaha acoustic guitar.", observation "Someone stole my guitar case at the bus stop yesterday, with the guitar inside."
+  -> {{"entity": "user", "attribute": "guitar_ownership", "statement": "The user's guitar was stolen along with its case.", "state_change": true, "old": "owns a Yamaha acoustic guitar", "new": null, "confidence": 0.95, "change_type": "remove"}}
 Tentative, planned or hedged changes ("might", "planning to", "not sure") that would make a stored fact false or
 outdated MUST still be extracted, with a lower confidence; judging how weak the evidence is is not your job.
 
