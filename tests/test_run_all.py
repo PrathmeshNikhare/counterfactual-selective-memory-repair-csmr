@@ -79,6 +79,13 @@ def test_quota_stops_shard_cleanly(env, monkeypatch):
     assert not (tmp / "raw/t/errors.jsonl").exists()
 
 
+def test_provider_is_in_config_hash(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://a.test/v1")
+    h = run_all.config_hash(CFG)
+    monkeypatch.setenv("LLM_BASE_URL", "https://b.test/v1")
+    assert run_all.config_hash(CFG) != h  # same model on another provider = another run
+
+
 def test_overlay_is_hashed_recorded_and_not_merged(env, tmp_path):
     calls, tmp = env
     ov = tmp_path / "tuned.yaml"

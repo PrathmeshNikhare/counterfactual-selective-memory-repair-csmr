@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+import urllib.request
 
 import diskcache
 from dotenv import load_dotenv
@@ -21,7 +22,8 @@ _cache: diskcache.Cache | None = None
 _client = None  # default endpoint (LLM_BASE_URL)
 _ep_clients: dict = {}  # (base_url, key_env) -> client, for models listed in llm.endpoints
 _last_request: dict[str, float] = {}  # model -> monotonic time of its last request (llm.endpoints min_interval_s)
-usage_log: list[dict] = []  # one entry per API response: model + token counts (callers slice it to attribute usage)
+usage_log: list[dict] = []  # one entry per API response: model + token counts + cost (callers slice it to attribute usage)
+_spend: dict = {}  # base_url -> {"key_usage": $ at last /key check, "local": $ since, "t": monotonic time of the check}
 _JSON_NUDGE = "Return valid JSON only."
 _SHAPE_NUDGE = "\nReturn exactly the JSON object described above."  # changes the prompt so the disk cache is not hit again
 
@@ -55,6 +57,31 @@ class QuotaExhausted(RuntimeError):
 
 
 QUOTA_MSG = "Daily LLM quota exhausted - resume later; cached calls are kept"
+
+
+class ProviderOverloaded(QuotaExhausted):
+    """The provider kept answering 503 (overloaded); callers stop cleanly as on a quota stop and a rerun resumes."""
+
+
+class BudgetExhausted(QuotaExhausted):
+    """Spend on the endpoint's key reached its budget_usd (llm.endpoints); callers stop as on a quota stop."""
+
+
+def _check_budget(ep: dict | None, client, cfg: dict) -> None:
+    """Refuse a request once the key's total spend reaches ep["budget_usd"]. Spend = the provider's /key usage
+    (OpenRouter), re-read every budget_check_s, plus the cost of this process's responses since that read."""
+    if not ep or "budget_usd" not in ep:
+        return
+    s = _spend.setdefault(ep["base_url"], {"t": -1e9})
+    if time.monotonic() - s["t"] >= cfg["budget_check_s"]:
+        req = urllib.request.Request(ep["base_url"].rstrip("/") + "/key",
+                                     headers={"Authorization": f"Bearer {client.api_key}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            s.update(key_usage=float(json.loads(r.read())["data"]["usage"]), local=0.0, t=time.monotonic())
+    if s["key_usage"] + s["local"] >= ep["budget_usd"]:
+        raise BudgetExhausted(f"LLM budget ${ep['budget_usd']} reached on {ep['base_url']} "
+                              f"(spent ${s['key_usage'] + s['local']:.4f}) - top up or raise budget_usd; "
+                              "cached calls are kept")
 
 
 def _retry_wait(e: Exception, attempt: int, cfg: dict) -> float:
@@ -98,21 +125,29 @@ def _complete(model: str, system: str | None, prompt: str, json_mode: bool, max_
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     kw = {"response_format": {"type": "json_object"}} if json_mode else {}
     kw |= ep.get("params", {}) if ep else {}
+    overloads, max_overloads = 0, (ep or {}).get("overload_retries", cfg["max_retries"])
     for attempt in range(cfg["max_retries"] + 1):
         try:
+            _check_budget(ep, client, cfg)
             _pace(model, ep.get("min_interval_s", 0) if ep else 0)
             r = client.chat.completions.create(
                 model=model, messages=messages, temperature=cfg["temperature"], max_tokens=max_tokens, **kw
             )
             u = getattr(r, "usage", None)
             usage_log.append({"model": model, **{k: getattr(u, k, None) for k in
-                                                 ("prompt_tokens", "completion_tokens", "total_tokens")}})
+                                                 ("prompt_tokens", "completion_tokens", "total_tokens", "cost")}})
+            if ep and "budget_usd" in ep:
+                _spend[ep["base_url"]]["local"] += usage_log[-1]["cost"] or 0.0
             return r.choices[0].message.content or ""
         except Exception as e:  # back off on rate limits and provider overload (503 -> InternalServerError)
             if type(e).__name__ not in ("RateLimitError", "InternalServerError"):
                 raise
             if any(re.search(p, str(e), re.I) for p in cfg["quota_patterns"]):
                 raise QuotaExhausted(f"{QUOTA_MSG} [{model}: {str(e)[:700]}]") from e
+            overloads += type(e).__name__ == "InternalServerError"
+            if overloads > max_overloads or (overloads and attempt == cfg["max_retries"]):
+                raise ProviderOverloaded(f"{model} overloaded (503) after {overloads - 1} retries - rerun later; "
+                                         f"cached calls are kept [{str(e)[:300]}]") from e
             if attempt == cfg["max_retries"]:
                 raise
             time.sleep(_retry_wait(e, attempt, cfg))

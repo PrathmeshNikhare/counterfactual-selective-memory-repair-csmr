@@ -168,6 +168,21 @@ def test_overloaded_503_is_retried(monkeypatch):
     assert llm._complete("m", None, "p", False, 8, load_config()) == "ok"
 
 
+def test_overload_retries_then_clean_stop(monkeypatch):
+    from csmr.config import load_config
+
+    class InternalServerError(Exception):
+        response = None
+    cfg = load_config()
+    cfg["llm"]["endpoints"] = {"m": {"overload_retries": 2}}
+    sleeps = []
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    monkeypatch.setattr(llm, "_client", _client([InternalServerError("503")] * 3))
+    with pytest.raises(llm.ProviderOverloaded, match="after 2 retries"):
+        llm._complete("m", None, "p", False, 8, cfg)
+    assert len(sleeps) == 2
+
+
 def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatch):
     from csmr.config import load_config
     cfg = load_config()
@@ -185,4 +200,33 @@ def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatc
     monkeypatch.setattr(llm, "usage_log", [])
     assert llm._complete("v", None, "p", False, 8, cfg) == "ok"
     assert seen[0]["reasoning_effort"] == "low"
-    assert llm.usage_log == [{"model": "v", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}]
+    assert llm.usage_log == [{"model": "v", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                              "cost": None}]
+
+
+def test_budget_guard_refuses_once_key_spend_reaches_budget(monkeypatch):
+    from csmr.config import load_config
+    cfg = load_config()
+    ep = {"base_url": "https://or.test/api/v1", "key_env": "K", "budget_usd": 1.0}
+    cfg["llm"]["endpoints"] = {"m": ep}
+    reads = []
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"data": {"usage": 0.9}}'
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda req, timeout: reads.append(req.full_url) or Resp())
+    monkeypatch.setattr(llm, "_spend", {})
+    usage = type("U", (), {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.15})()
+
+    def create(**kw):
+        r = _client([]).chat.completions.create()
+        r.usage = usage
+        return r
+    client = type("C", (), {"api_key": "k", "chat": type("H", (), {"completions": type(
+        "P", (), {"create": staticmethod(create)})()})()})()
+    monkeypatch.setattr(llm, "_get_client", lambda ep: client)
+    assert llm._complete("m", None, "p", False, 8, cfg) == "ok"  # 0.90 spent < 1.0
+    with pytest.raises(llm.BudgetExhausted):                       # 0.90 + 0.15 local >= 1.0, no new /key read
+        llm._complete("m", None, "q", False, 8, cfg)
+    assert reads == ["https://or.test/api/v1/key"]

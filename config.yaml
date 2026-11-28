@@ -10,9 +10,13 @@ llm:
   backoff_base_s: 1     # rate-limit sleep = backoff_base_s * 2**attempt, unless the provider sends Retry-After
   max_retry_wait_s: 300 # cap on a Retry-After wait
   quota_patterns: ["per day", "\\bTPD\\b", "\\bRPD\\b", "daily", "PerDay"]  # rate-limit text meaning the daily quota is gone (PerDay: Gemini quotaId)
-  endpoints:   # model -> its own OpenAI-compatible endpoint (key from env var key_env); others use LLM_BASE_URL / LLM_API_KEY
+  budget_check_s: 60    # re-read the key's spend from the provider this often (only endpoints with budget_usd)
+  # model -> its own OpenAI-compatible endpoint (key from env var key_env); others use LLM_BASE_URL / LLM_API_KEY
+  # (Groq: pipeline + eval openai/gpt-oss-20b). Optional per endpoint: params (sent with the request), min_interval_s,
+  # overload_retries (503 retries, then a clean stop), budget_usd (refuse requests once the key has spent this).
+  endpoints:
     gemini-3.6-flash: {base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", key_env: GEMINI_API_KEY,
-                       min_interval_s: 12}   # free tier ~5 requests/minute
+                       min_interval_s: 12, overload_retries: 2}   # free tier ~5 requests/minute
     openai/gpt-oss-120b: {params: {reasoning_effort: low}}   # dataset validator; no base_url = LLM_BASE_URL (Groq)
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
@@ -114,6 +118,8 @@ ablation:
   use_evidence: true
   use_counterfactual: true
   use_minimality: true
+ablation_runs: [use_counterfactual, use_evidence]   # only these two flags are ablated (set false); run last, if quota remains
+ablation_per_family: 3                              # ...on this many scenarios per test family (18 x 3 = 54)
 
 # Baselines
 sim_prop_threshold: 0.4
@@ -143,11 +149,11 @@ dataset:
   persistence_min: 3
   persistence_max: 5
   near_dup_cosine: 0.92   # MiniLM cosine above this = near-duplicate text
-  scenarios_per_family: {test: 17, val: 13, train: 18}   # x 18 / 8 / 34 families = 306 / 104 / 612
+  scenarios_per_family: {test: 10, val: 8, train: 6}   # x 18 / 8 / 34 families = 180 / 64 / 204 = 448 (free tiers)
   # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
-  generator_model: "gemini-3.6-flash"     # Google AI Studio (llm.endpoints); ONE generator for the whole dataset
+  generator_model: "gemini-3.6-flash"     # Google AI Studio free tier (llm.endpoints); ONE generator for the whole dataset
   validator_model: "openai/gpt-oss-120b"  # Groq
-  scenarios_per_request: 3     # scenarios drafted per generator request (redrafts of a batch's rejects share one too)
+  scenarios_per_request: 5     # scenarios drafted per generator request (redrafts of a batch's rejects share one too)
   generator_max_tokens: 60000  # per request; Gemini counts thinking tokens in max_tokens
   validator_max_tokens: 4500
   max_regenerations: 3         # redrafts after a rejection; then the scenario is logged as failed

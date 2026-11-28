@@ -8,7 +8,7 @@ from csmr.pipeline import dependency, evidence
 
 SOURCES = [*ROOT.glob("csmr/**/*.py"), *ROOT.glob("baselines/**/*.py"), *ROOT.glob("eval/**/*.py"),
            *ROOT.glob("examples/*.py"), ROOT / "run.py"]
-LLM_SECTION_FUNCS = {"_complete", "_retry_wait"}  # llm.py: `cfg = cfg["llm"]` happens inside these
+LLM_SECTION_FUNCS = {"_complete", "_retry_wait", "_check_budget"}  # llm.py: `cfg = cfg["llm"]` happens inside these
 
 
 def _chain(node):

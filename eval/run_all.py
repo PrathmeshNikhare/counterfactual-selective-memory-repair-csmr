@@ -27,7 +27,7 @@ from csmr.scenario import load_scenario
 from eval.metrics import Record, scenario_metrics
 
 SPLITS = {"train": "data/generated/train", "val": "data/generated/val", "test": "data/generated/test",
-          "dev": "data/dev", "showcase": "data/showcase"}
+          "dev": "data/dev", "showcase": "data/showcase", "pilot": "data/pilot/test"}
 METHODS = {"csmr": run_pipeline, **BASELINES}
 RESULTS = ROOT / "results"
 
@@ -58,9 +58,12 @@ def config_hash(cfg: dict, overlay: str | None = None) -> str:
     """Effective config plus the fitted weights the pipeline loads (model_digests: fitted vs hand-set and which fit)
     plus the --config-overlay's content, so runs with different overlays never merge (even when the overlay only
     repeats config.yaml values). The `fit` block (tuning grids) and the `dataset` block (validator limits) are left
-    out: they change no run, and editing them must not invalidate val traces."""
+    out: they change no run, and editing them must not invalidate val traces. The default provider (LLM_BASE_URL,
+    from the env, not config.yaml) is included: the same model name on another provider is another run."""
     cfg = {k: v for k, v in cfg.items() if k not in ("fit", "dataset")}
+    load_dotenv(ROOT / ".env")  # does not override an --env-file loaded earlier
     h = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode())
+    h.update(b"provider:" + os.environ.get("LLM_BASE_URL", "").encode())
     if overlay:  # parsed content, so editing the overlay's comments does not change the hash
         h.update(b"overlay:" + json.dumps(load_overlay(overlay), sort_keys=True, default=str).encode())
     h.update(b"models:" + json.dumps(model_digests(), sort_keys=True).encode())

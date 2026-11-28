@@ -606,6 +606,7 @@ def _token_stats(rs: list[dict]) -> dict:
     for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
         v = [r[k] for r in rs if r.get(k) is not None]
         out[k] = {"mean": round(float(np.mean(v))), "max": max(v)} if v else None
+    out["cost_usd"] = round(sum(r.get("cost") or 0 for r in rs), 4)
     return out
 
 

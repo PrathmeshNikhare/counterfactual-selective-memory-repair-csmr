@@ -1,8 +1,11 @@
 # Dataset (Phase 2 — placeholder)
 
-The full benchmark (1,022 scenarios: 612 train / 104 val / 306 human-verified test, 8 categories × 10 domains)
-will be generated later and placed in `data/generated/{train,val,test}/*.json`. Per seed family: 18 train / 13 val /
-17 test scenarios over 34 / 8 / 18 families (`config.yaml` → `dataset.scenarios_per_family`).
+The full benchmark (448 scenarios: 204 train / 64 val / 180 human-verified test, 8 categories × 10 domains)
+will be generated later and placed in `data/generated/{train,val,test}/*.json`. Per seed family: 6 train / 8 val /
+10 test scenarios over 34 / 8 / 18 families (`config.yaml` → `dataset.scenarios_per_family`). Sized for free-tier
+LLM quotas (Gemini generator, Groq validator / pipeline / eval); ablations run only `use_counterfactual` and
+`use_evidence`, on 3 scenarios per test family (`config.yaml` → `ablation_runs`, `ablation_per_family`), last and only
+if quota remains.
 
 It uses **exactly the same schema as `data/dev/*.json`**, so nothing in the pipeline changes when it arrives.
 
