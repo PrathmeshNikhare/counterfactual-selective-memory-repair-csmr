@@ -4,17 +4,21 @@
   python eval/generate_dataset.py --splits test --shard 2/2 --env-file .env.groq2   # validator key per shard
   python eval/generate_dataset.py --out data/pilot --summary               # rejection + token report only
 
-Scenarios are drafted dataset.scenarios_per_request at a time (one generator request; rejected ones are redrafted
-together). Per (family f, index k): the generator model (config dataset.generator_model) rewrites f's core memories and
-observation with new specifics, and adds hard negatives, fillers, persistence memories and eval questions. Gold labels
-come from this code, never from the generator: core memories keep the seed's labels and dependencies, everything added
-is KEEP, `pending` is set from the labels. The code shuffles the memories, renumbers them M1..Mn and dates them. A draft
-is checked by code (eval/validate_dataset.py rules, near-copies of the seed or of earlier scenarios of f), then by the
-validator model (dataset.validator_model); a rejected draft is redrafted with the reasons, at most
-dataset.max_regenerations times. Output: <out>/<split>/<family>__<k>.json; per-scenario attempt log:
-<out>/log/<family>__<k>.jsonl; token usage per API request: <out>/log/requests.jsonl; each test scenario written
-today is appended to <out>/verify/test_<date>.csv for human verification. Existing scenarios are skipped, so a rerun
-(e.g. after a daily-quota stop) resumes (LLM calls are cached)."""
+Scenarios of ONE family are drafted dataset.scenarios_per_request at a time (one generator request, told to differ in
+names, places, brands and numbers); a rejected one is redrafted alone. Per (family f, index k): the generator model
+(config dataset.generator_model) rewrites f's core memories and observation with new specifics, and adds hard
+negatives, fillers (one per topic the plan draws for this scenario from dataset.filler_topics, never the family's
+domain), persistence memories and eval questions. Gold labels come from this code, never from the generator: core
+memories keep the seed's labels and dependencies, everything added is KEEP, `pending` is set from the labels.
+Generated memories that duplicate a core memory, and fillers that are stock templates, on the change's domain or
+repeat a filler already in the split, are dropped and logged (screen_added), not rejected. The code shuffles the
+memories, renumbers them M1..Mn and dates them. A draft is checked by code (eval/validate_dataset.py rules,
+near-copies of the seed or of earlier scenarios of f), then by the validator model (dataset.validator_model; checks
+(a)-(f) incl. labels/dependencies still holding and the observation being the seed's kind of change); a rejected
+draft is redrafted with the reasons, at most dataset.max_regenerations times. Output: <out>/<split>/<family>__<k>.json;
+per-scenario attempt log: <out>/log/<family>__<k>.jsonl; token usage per API request: <out>/log/requests.jsonl; each
+test scenario written today is appended to <out>/verify/test_<date>.csv for human verification. Existing scenarios
+are skipped, so a rerun (e.g. after a daily-quota stop) resumes (LLM calls are cached)."""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +27,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import traceback
@@ -43,14 +48,13 @@ from eval.run_all import shard  # --shard i/n semantics shared with run_all
 
 SOURCES = sorted(vd.SOURCES)
 CHECKS = {"keep_affected": "a", "unsupported_answers": "b", "forbidden_violations": "c", "leaky_questions": "d",
-          "label_problems": "e"}
+          "label_problems": "e", "observation_kind": "f"}
 
 GEN_SYSTEM = ("You write synthetic benchmark data for testing how an AI assistant's long-term memory handles a change "
               "in the user's life. You follow the requested JSON shape exactly and return JSON only.")
 
-GEN_PROMPT = """Below are {n} scenario specs, each with a SEED. Turn each SEED into a NEW scenario with the same
-structure, and pad it into a full memory store. The scenarios are independent and must not share names, places, brands
-or other specifics with each other.
+GEN_PROMPT = """Below is a SEED scenario and {n} scenario slot(s). Turn the SEED into {n} NEW scenario(s), one per slot,
+with the same structure, and pad each into a full memory store. {distinct}
 
 For each scenario write:
 1. "observation" and "core_memories": rewrite the observation and EVERY seed core memory (same ids) with NEW
@@ -59,16 +63,21 @@ For each scenario write:
    label must stay right: the root is the fact the observation changes; a dependent holds only because of the memory
    it relies on and is affected as its label says (REVOKE: the fact is gone; REVISE: it becomes false or gets a new
    value; VERIFY: only its reason is removed, or the change is unconfirmed; CONDITIONAL: affected only for the
-   temporary period; KEEP: unaffected); a hard_negative stays unaffected. The observation keeps the seed's evidence:
-   the same certainty or hedging, the same temporariness (a stated period, whose length you may change) and the same
-   kind of speaker. It must NOT state what happens to the dependents (e.g. how the user will now get to work): that
-   has to be inferred. For a core memory whose seed entity is not "user" (a named person or pet), give the new name
-   as its "entity"; otherwise "entity" is "user".
-2. "hard_negatives": exactly the number its spec asks for, ids H1, H2, ... Follow its hard-negative guidance.
-3. "fillers": exactly the number asked, ids F1, F2, ...: other parts of the user's life (food, hobbies, family,
-   health, travel, media, work, money, ...), unrelated to the change, one distinct fact each.
+   temporary period; KEEP: unaffected); every dependency must still hold; a hard_negative stays unaffected. The
+   observation is the same kind of change as the seed's and keeps the seed's evidence: the same certainty or hedging,
+   the same temporariness (a stated period, whose length you may change) and the same kind of speaker. It must NOT
+   state what happens to the dependents (e.g. how the user will now get to work): that has to be inferred. For a core
+   memory whose seed entity is not "user" (a named person or pet), give the new name as its "entity"; otherwise
+   "entity" is "user".
+   The rewritten core memories, INCLUDING the core hard negatives, are already in the scenario's memory store. Items
+   2-4 add NEW facts: never repeat, restate or reword a core memory there.
+2. "hard_negatives": exactly the number its slot asks for, ids H1, H2, ... Follow the seed's hard-negative guidance.
+3. "fillers": exactly the number asked, ids F1, F2, ..., one per topic in the slot's filler list, in that order (F1 is
+   about the first topic). Each is a specific fact about this person (named people, places, brands, amounts),
+   unrelated to the change and to the seed's domain. No stock or template facts: never "The user's favourite X is
+   Y", "The user enjoys X", "The user likes X".
 4. "persistence_memories": exactly the number asked, said AFTER the observation, ids P1, P2, ... No dates in their
-   text (their dates are assigned separately). Follow its persistence guidance.
+   text (their dates are assigned separately). Follow the seed's persistence guidance.
 5. "seed_questions": rewrite each seed eval question (same index) and its gold answer for the new specifics, keeping
    what the answer says about the change. Gold answer conventions: a VERIFY memory's answer is its plain stored value,
    no hedge; a changed memory whose new value is not stated gets "Not stated; <why the old value no longer holds>"; a
@@ -77,17 +86,20 @@ For each scenario write:
 6. "new_questions": exactly the number asked, questions about your hard negatives, each answered by one or two of
    them ("depends_on": their H ids). The gold answer is the stored fact (the change does not affect it).
 
-Never put a scenario's forbidden content in its hard negatives, fillers or persistence memories (the change would
-affect it). Examples in a spec show the kind of thing; do not copy them.
+Never put the seed's forbidden content in hard negatives, fillers or persistence memories (the change would affect
+it). Examples in the seed show the kind of thing; do not copy them.
 
 Every memory is one short third-person sentence ("The user ..."), one fact, distinct from every other memory (no two
 say the same thing). Make hard negatives and fillers specific to this person (named places, people, items, amounts),
-not stock facts any user could have ("The user plays the guitar on weekends"). No stored memory mentions the change. "attribute" is a short snake_case label; "source" is
-"user" unless the fact clearly came from an app or tool ("tool") or from another person ("third_party").
+not stock facts any user could have ("The user plays the guitar on weekends"). No stored memory mentions the change.
+"attribute" is a short snake_case label; "source" is "user" unless the fact clearly came from an app or tool ("tool")
+or from another person ("third_party").
 
-{specs}
+{seed}
 
-Return JSON with one entry per scenario, in spec order:
+{slots}
+
+Return JSON with one entry per slot, in slot order:
 {{"scenarios": [
  {{"scenario": 1,
   "specifics": ["the new names, places and brands you used"],
@@ -99,8 +111,10 @@ Return JSON with one entry per scenario, in spec order:
   "seed_questions": [{{"index": 0, "q": "...", "gold_answer": "..."}}],
   "new_questions": [{{"q": "...", "gold_answer": "...", "depends_on": ["H1"]}}]}}]}}"""
 
-SPEC = """=== SCENARIO {n} ===
-SEED family {family_id} (category {category}, domain {domain})
+DISTINCT = ("The scenarios are independent people: each uses its own names, places, brands, employers, numbers and "
+            "amounts, and its own fillers; no two scenarios share any of them.")
+
+SEED = """=== SEED family {family_id} (category {category}, domain {domain}) ===
 Pattern: {pattern}
 Observation (source: {obs_source}): "{obs_text}"
 Core memories (id, role, label; labels are fixed, you do not choose them):
@@ -108,15 +122,19 @@ Core memories (id, role, label; labels are fixed, you do not choose them):
 Dependencies (memory -> memory that relies on it): {deps}
 Eval questions:
 {questions}
+Hard negatives: {hn_guidance} Examples: {hn_examples}
+Persistence memories: {pers_guidance} Examples: {pers_examples}
+Forbidden in hard negatives, fillers and persistence memories:
+{forbidden}"""
+
+SLOT = """=== SCENARIO {n} ===
 The new observation is said on {obs_date} ({weekday}). The stored memories were said during the {history_days} days
 before it.
 Sizes: exactly {n_hn} hard_negatives, {n_fill} fillers, {n_pers} persistence_memories, {n_newq} new_questions.
-Hard negatives: {hn_guidance} Examples: {hn_examples}
-Persistence memories: {pers_guidance} Examples: {pers_examples}
-Forbidden in its hard negatives, fillers and persistence memories:
-{forbidden}{avoid}{feedback}"""
+Filler topics (F1, F2, ... in this order):
+{topics}{avoid}{feedback}"""
 
-AVOID = "\nEarlier scenarios of this family already used these; pick different ones: {items}"
+AVOID = "\nOther scenarios of this family already used these; pick different ones: {items}"
 FEEDBACK = "\nA previous draft of this scenario was rejected for these reasons; fix them:\n{items}"
 
 VAL_SYSTEM = ("You audit synthetic benchmark scenarios for an AI assistant's long-term memory. You are strict about "
@@ -132,6 +150,7 @@ CONFIRMED change would affect, so a KEEP memory must stay true even if the chang
 temporary, a KEEP memory must be unaffected even during the temporary period.
 
 Category: {category}
+Seed observation this scenario was rewritten from (only for check (f)): "{seed_obs}"
 Observation (source: {obs_source}, {obs_time}): "{obs_text}"
 Stored memories (id [label] text):
 {memories}
@@ -155,16 +174,26 @@ Report:
     they will park). Working out the answer by combining the observation with the stored memories is the intended
     task and is NOT leaky: flag a question only if the observation alone, without any stored memory, mentions what
     the question asks about.
-(e) "label_problems": non-KEEP memories whose label does not fit (e.g. a dependent the observation does not affect).
+(e) "label_problems": go through EVERY memory labeled REVISE, REVOKE, VERIFY or CONDITIONAL and report each one
+    the observation does not affect exactly as its label says (REVOKE: the observation makes the fact gone; REVISE:
+    makes it false or gives it a new value; VERIFY: removes only its reason, or the change is unconfirmed;
+    CONDITIONAL: affects it only during the temporary period), with its id. Also go through EVERY dependency
+    "A -> B" and report it, as id "A -> B", if B does not actually rely on A (B would still hold for its stated
+    reason without A).
+(f) "observation_kind": report id "OBS" if the observation is not the same kind of change as the seed observation:
+    a different kind of event (e.g. a sale became a purchase, a move became a renovation), or different evidence
+    (certain vs hedged or unconfirmed, permanent vs temporary, a different kind of speaker). New names, places,
+    amounts and periods are expected and are not a problem.
 
 Return JSON (empty lists when a check passes):
 {{"keep_affected": [{{"id": "M3", "reason": "..."}}], "unsupported_answers": [{{"id": "Q2", "reason": "..."}}],
  "forbidden_violations": [{{"id": "M9", "reason": "..."}}], "leaky_questions": [{{"id": "Q1", "reason": "..."}}],
- "label_problems": [{{"id": "M1", "reason": "..."}}]}}"""
+ "label_problems": [{{"id": "M1", "reason": "..."}}, {{"id": "M1 -> M4", "reason": "..."}}],
+ "observation_kind": [{{"id": "OBS", "reason": "..."}}]}}"""
 
 
-PROMPT_SHA = hashlib.sha256("\n".join((GEN_SYSTEM, GEN_PROMPT, SPEC, AVOID, FEEDBACK, VAL_SYSTEM, VAL_PROMPT)).encode()
-                            ).hexdigest()[:16]  # recorded per scenario: which prompt version made it
+PROMPT_SHA = hashlib.sha256("\n".join((GEN_SYSTEM, GEN_PROMPT, DISTINCT, SEED, SLOT, AVOID, FEEDBACK, VAL_SYSTEM,
+                                       VAL_PROMPT)).encode()).hexdigest()[:16]  # recorded per scenario: which prompt version made it
 
 
 # ---------------------------------------------------------------------------------------------------------- seeds
@@ -210,10 +239,12 @@ def make_plan(fam: dict, k: int, cfg: dict) -> dict:
     n_newq = max(1, rng.randint(*ds["eval_questions"]) - len(fam["eval_questions"]))
     pers = sorted(waking(obs + timedelta(days=rng.uniform(*ds["persistence_days"])))
                   for _ in range(ds["persistence_max"]))
+    n_fill = max(0, n_total - len(fam["core_memories"]) - n_hn)
+    topics = [t for t, doms in ds["filler_topics"].items() if fam["domain"] not in doms]
     return {"obs_time": _iso(obs), "history_days": history, "sessions": [_iso(s) for s in sessions],
-            "session_minutes": ds["session_minutes"],
-            "n_hn": n_hn, "n_fill": max(0, n_total - len(fam["core_memories"]) - n_hn), "n_pers": n_pers,
-            "n_newq": n_newq, "persistence_times": [_iso(t) for t in pers], "rng": f"{cfg['seed']}|{fam['family_id']}|{k}"}
+            "session_minutes": ds["session_minutes"], "n_hn": n_hn, "n_fill": n_fill, "n_pers": n_pers,
+            "n_newq": n_newq, "persistence_times": [_iso(t) for t in pers], "rng": f"{cfg['seed']}|{fam['family_id']}|{k}",
+            "filler_topics": rng.sample(topics, min(len(topics), n_fill + ds["filler_spare"]))}
 
 
 # --------------------------------------------------------------------------------------------------------- prompts
@@ -221,27 +252,33 @@ def _bullets(xs) -> str:
     return "\n".join(f"- {x}" for x in xs)
 
 
-def gen_prompt(specs: list[tuple[dict, dict, list[str], list[str]]]) -> str:
-    """One generator request for several scenarios, each given as (family, plan, avoid, feedback)."""
-    return GEN_PROMPT.format(n=len(specs), specs="\n\n".join(spec(n, *x) for n, x in enumerate(specs, 1)))
+def gen_prompt(fam: dict, slots: list[tuple[dict, list[str], list[str]]]) -> str:
+    """One generator request for one or more scenarios of ONE family, each slot given as (plan, avoid, feedback)."""
+    return GEN_PROMPT.format(n=len(slots), distinct=DISTINCT if len(slots) > 1 else "", seed=seed_block(fam),
+                             slots="\n\n".join(slot(n, *x) for n, x in enumerate(slots, 1)))
 
 
-def spec(n: int, fam: dict, plan: dict, avoid: list[str], feedback: list[str]) -> str:
+def seed_block(fam: dict) -> str:
     core = "\n".join(f'{m["id"]} ({m["role"]}, {m["gold_action"]}; entity "{m["entity"]}"; source {m["source"]}): '
                      f'"{m["text"]}"' for m in fam["core_memories"])
     label = {m["id"]: m["gold_action"] for m in fam["core_memories"]}
     qs = "\n".join(f'{i} (about {", ".join(f"{d} [{label[d]}]" for d in q["depends_on"])}): "{q["q"]}" -> '
                    f'"{q["gold_answer"]}"' for i, q in enumerate(fam["eval_questions"]))
-    obs = datetime.fromisoformat(plan["obs_time"])
-    return SPEC.format(
-        n=n, family_id=fam["family_id"], category=fam["category"], domain=fam["domain"], pattern=fam["pattern"],
+    return SEED.format(
+        family_id=fam["family_id"], category=fam["category"], domain=fam["domain"], pattern=fam["pattern"],
         obs_source=fam["observation"]["source"], obs_text=fam["observation"]["text"], core=core,
         deps=", ".join(f"{a} -> {b}" for a, b in fam["dependencies"]) or "none", questions=qs,
-        obs_date=obs.date().isoformat(), weekday=obs.strftime("%A"), history_days=plan["history_days"],
-        n_hn=plan["n_hn"], hn_guidance=fam["hard_negative_guidance"],
-        hn_examples=" / ".join(fam["hard_negative_examples"]), n_fill=plan["n_fill"], n_pers=plan["n_pers"],
+        hn_guidance=fam["hard_negative_guidance"], hn_examples=" / ".join(fam["hard_negative_examples"]),
         pers_guidance=fam["persistence_guidance"], pers_examples=" / ".join(fam["persistence_examples"]),
-        n_newq=plan["n_newq"], forbidden=_bullets(fam["forbidden"]),
+        forbidden=_bullets(fam["forbidden"]))
+
+
+def slot(n: int, plan: dict, avoid: list[str], feedback: list[str]) -> str:
+    obs = datetime.fromisoformat(plan["obs_time"])
+    return SLOT.format(
+        n=n, obs_date=obs.date().isoformat(), weekday=obs.strftime("%A"), history_days=plan["history_days"],
+        n_hn=plan["n_hn"], n_fill=len(plan["filler_topics"]), n_pers=plan["n_pers"], n_newq=plan["n_newq"],
+        topics="\n".join(f"F{i}: {t}" for i, t in enumerate(plan["filler_topics"], 1)),
         avoid=AVOID.format(items="; ".join(avoid)) if avoid else "",
         feedback=FEEDBACK.format(items=_bullets(feedback)) if feedback else "")
 
@@ -256,7 +293,8 @@ def val_prompt(scen: dict, fam: dict) -> str:
         qs.append(f'Q{i} [{"; ".join(tags)}] "{q["q"]}" -> gold: "{q["gold_answer"]}"')
     o = scen["observation"]
     return VAL_PROMPT.format(
-        category=scen["category"], obs_source=o["source"], obs_time=o["time"], obs_text=o["text"],
+        category=scen["category"], seed_obs=fam["observation"]["text"], obs_source=o["source"], obs_time=o["time"],
+        obs_text=o["text"],
         memories="\n".join(f'{m["id"]} [{g["actions"][m["id"]]}] {m["text"]}' for m in mems),
         deps=", ".join(f"{a} -> {b}" for a, b in g["dependencies"]) or "none",
         persistence="\n".join(f'{p["id"]} {p["text"]}' for p in g["persistence_memories"]),
@@ -279,48 +317,91 @@ def _list(draft: dict, key: str) -> list:
     return v if isinstance(v, list) else []
 
 
-def parse_draft(fam: dict, draft: dict, cfg: dict) -> tuple[dict | None, list[str]]:
-    """Check the generator's draft shape and sizes; trim surplus fillers / persistence / new questions.
-    Returns (parsed draft, problems)."""
+def parse_draft(fam: dict, draft: dict, plan: dict, cfg: dict, prior_fillers: list[str] = ()
+                ) -> tuple[dict | None, list[str], list[str]]:
+    """Check the generator's draft shape and sizes. Drops (screen_added) are logged, not rejected; then fillers are
+    trimmed to the plan's total and persistence / new questions to their limits. Returns (parsed draft, problems,
+    dropped)."""
     ds, p = cfg["dataset"], []
     obs = str(draft.get("observation") or "").strip()
     p += ["no observation text"] * (not obs)
     core = {m.get("id"): _mem(m, False) for m in _list(draft, "core_memories") if isinstance(m, dict)}
     seed_ids = [m["id"] for m in fam["core_memories"]]
-    if set(core) != set(seed_ids) or None in core.values():
+    core_ok = set(core) == set(seed_ids) and None not in core.values()
+    if not core_ok:
         p.append(f"core_memories must rewrite exactly {seed_ids}, each with text; got {sorted(map(str, core))}")
     added = {}
     for key, prefix in (("hard_negatives", "H"), ("fillers", "F"), ("persistence_memories", "P")):
         ms = [_mem(m, True) for m in _list(draft, key)]
         p += [f"{key}: every item needs text and attribute"] * (None in ms)
         added[key] = {f"{prefix}{i}": m for i, m in enumerate((m for m in ms if m), 1)}
+    all_hn = set(added["hard_negatives"])
+    dropped = screen_added(added, core if core_ok else {}, obs, prior_fillers, cfg)
     lo, hi = ds["hard_negatives"]
-    p += [f"{len(added['hard_negatives'])} hard_negatives, need {lo}-{hi}"] * (
+    p += [f"{len(added['hard_negatives'])} hard_negatives (after drops), need {lo}-{hi}"] * (
         not lo <= len(added["hard_negatives"]) <= hi)
     n_mem = len(seed_ids) + len(added["hard_negatives"])
-    fill = dict(list(added["fillers"].items())[:max(0, ds["memories_max"] - n_mem)])
+    target = min(ds["memories_max"], len(seed_ids) + plan["n_hn"] + plan["n_fill"])
+    fill = dict(list(added["fillers"].items())[:max(0, target - n_mem)])
     if n_mem + len(fill) < ds["memories_min"]:
-        p.append(f"{n_mem + len(fill)} memories in total, need {ds['memories_min']}-{ds['memories_max']}: "
-                 f"add fillers")
+        p.append(f"{n_mem + len(fill)} memories in total (after drops), need {ds['memories_min']}-"
+                 f"{ds['memories_max']}: add fillers")
     pers = dict(list(added["persistence_memories"].items())[:ds["persistence_max"]])
-    p += [f"{len(pers)} persistence_memories, need {ds['persistence_min']}-{ds['persistence_max']}"] * (
+    p += [f"{len(pers)} persistence_memories (after drops), need {ds['persistence_min']}-{ds['persistence_max']}"] * (
         len(pers) < ds["persistence_min"])
     sq = {q.get("index"): q for q in _list(draft, "seed_questions") if isinstance(q, dict)}
     if set(sq) != set(range(len(fam["eval_questions"]))) or not all(q.get("q") and q.get("gold_answer")
                                                                      for q in sq.values()):
         p.append(f"seed_questions must rewrite indexes 0-{len(fam['eval_questions']) - 1}, each with q and gold_answer")
-    hn_ids = set(added["hard_negatives"])
     nq = [q for q in _list(draft, "new_questions") if isinstance(q, dict) and q.get("q") and q.get("gold_answer")
-          and isinstance(q.get("depends_on"), list) and q["depends_on"] and set(q["depends_on"]) <= hn_ids]
+          and isinstance(q.get("depends_on"), list) and q["depends_on"] and set(q["depends_on"]) <= all_hn]
     p += ["new_questions: each needs q, gold_answer and depends_on naming hard_negative ids (H...)"] * (
         len(nq) != len(_list(draft, "new_questions")))
+    dropped += [f"new question {q['q']!r}: its hard negative was dropped" for q in nq
+                if not set(q["depends_on"]) <= set(added["hard_negatives"])]
+    nq = [q for q in nq if set(q["depends_on"]) <= set(added["hard_negatives"])]
     qlo, qhi = ds["eval_questions"]
     nq = nq[:qhi - len(fam["eval_questions"])]
     p += [f"{len(fam['eval_questions']) + len(nq)} eval questions in total, need {qlo}-{qhi}: add new_questions"] * (
         len(fam["eval_questions"]) + len(nq) < qlo)
     specifics = [str(s) for s in _list(draft, "specifics")]
     return ({"observation": obs, "core": core, "hn": added["hard_negatives"], "fill": fill, "pers": pers,
-             "seed_questions": sq, "new_questions": nq, "specifics": specifics} if not p else None), p
+             "seed_questions": sq, "new_questions": nq, "specifics": specifics} if not p else None), p, dropped
+
+
+def screen_added(added: dict[str, dict], core: dict[str, dict], obs: str, prior_fillers: list[str], cfg: dict
+                 ) -> list[str]:
+    """Drop (in place) generated memories that near-duplicate a core memory (dataset.near_dup_cosine), and fillers
+    that match dataset.filler_banned_patterns, sit on the change's domain (cosine to the observation or a core memory
+    above dataset.filler_max_core_cosine) or near-duplicate a filler already in the split. Returns one line per drop."""
+    ds, out = cfg["dataset"], []
+    core_ids, core_texts = list(core), [m["text"] for m in core.values()]
+
+    def drop(key: str, ids: list[str], scores: np.ndarray, thr: float, why) -> None:
+        for i, row in zip(ids, scores):
+            if len(row) and row.max() > thr:
+                out.append(f"{i} {added[key][i]['text']!r}: {why(int(row.argmax()), float(row.max()))}")
+                del added[key][i]
+
+    for key in added:
+        ids = list(added[key])
+        if ids and core_texts:
+            drop(key, ids, _cos([added[key][i]["text"] for i in ids], core_texts), ds["near_dup_cosine"],
+                 lambda j, v: f"duplicates core memory {core_ids[j]} ({v:.2f})")
+    fill = added["fillers"]
+    for i in [i for i, m in fill.items() if any(re.search(x, m["text"], re.I) for x in ds["filler_banned_patterns"])]:
+        out.append(f"{i} {fill.pop(i)['text']!r}: stock template filler")
+    ref = [obs] + core_texts if obs else core_texts
+    for texts, thr, why in ((ref, ds["filler_max_core_cosine"],
+                             lambda j, v: f"on the change's domain ({v:.2f} to "
+                                          f"{'the observation' if obs and j == 0 else core_ids[j - bool(obs)]})"),
+                            (list(prior_fillers), ds["near_dup_cosine"],
+                             lambda j, v: f"repeats a filler of another scenario in the split ({v:.2f}): "
+                                          f"{prior_fillers[j]!r}")):
+        ids = list(fill)
+        if ids and texts:
+            drop("fillers", ids, _cos([fill[i]["text"] for i in ids], texts), thr, why)
+    return out
 
 
 def assemble(fam: dict, d: dict, plan: dict, k: int, meta: dict) -> tuple[dict, dict[str, str]]:
@@ -392,20 +473,33 @@ def _verdict_ok(v: dict) -> bool:
     return all(isinstance(v.get(k), list) for k in CHECKS)
 
 
+_DEP_ID = re.compile(r"^(M\d+)\s*(?:->|→|=>|-)\s*(M\d+)$")
+
+
+def _norm_id(i: str) -> str:
+    """A dependency finding as 'Ma -> Mb' however the validator spelled the arrow; other ids unchanged."""
+    m = _DEP_ID.match(i)
+    return f"{m[1]} -> {m[2]}" if m else i
+
+
 def _applies(scen: dict) -> dict[str, set[str]]:
-    """Ids each check is defined on: (a)/(c) KEEP and later memories, (e) non-KEEP memories, (b) every question,
-    (d) questions on a dependent (Q1.. as numbered in the validator prompt)."""
+    """Ids each check is defined on: (a)/(c) KEEP and later memories, (e) non-KEEP memories and gold dependencies
+    ('Ma -> Mb'), (b) every question, (d) questions on a dependent (Q1.. as numbered in the validator prompt),
+    (f) 'OBS'."""
     g = scen["gold"]
     keep = {i for i, a in g["actions"].items() if a == "KEEP"} | {p["id"] for p in g["persistence_memories"]}
     dep = {i for i, r in g["roles"].items() if r == "dependent"}
     qs = {f"Q{n}": q for n, q in enumerate(g["eval_questions"], 1)}
-    return {"keep_affected": keep, "forbidden_violations": keep, "label_problems": set(g["actions"]) - keep,
-            "unsupported_answers": set(qs), "leaky_questions": {k for k, q in qs.items() if dep & set(q["depends_on"])}}
+    return {"keep_affected": keep, "forbidden_violations": keep,
+            "label_problems": (set(g["actions"]) - keep) | {f"{a} -> {b}" for a, b in g["dependencies"]},
+            "unsupported_answers": set(qs), "leaky_questions": {k for k, q in qs.items() if dep & set(q["depends_on"])},
+            "observation_kind": {"OBS"}}
 
 
 def validator_reasons(verdict: dict, scen: dict, draft_id: dict[str, str]) -> tuple[list[str], list[str]]:
     """(reasons, ignored). One line per finding: '(a) H3 "text": reason'. Memory ids are given as the generator's
-    draft ids (M2 / H3 / F1 / P2) so a redraft can act on them; questions as 'seed question i' / 'new question j'.
+    draft ids (M2 / H3 / F1 / P2) so a redraft can act on them; questions as 'seed question i' / 'new question j';
+    dependencies as 'dependency M1 -> M3'; check (f) as 'the observation'.
     A finding on an id its check is not defined on (e.g. (a) on a REVISE memory) is ignored, but logged."""
     text = {m["id"]: m["text"] for m in scen["memories"] + scen["gold"]["persistence_memories"]}
     qs, n_seed = scen["gold"]["eval_questions"], scen["generation"]["n_seed_questions"]
@@ -414,9 +508,14 @@ def validator_reasons(verdict: dict, scen: dict, draft_id: dict[str, str]) -> tu
     for key, letter in CHECKS.items():
         for f in verdict[key]:
             f = f if isinstance(f, dict) else {"id": "?", "reason": str(f)}
-            i, why = str(f.get("id", "?")).strip(), str(f.get("reason", ""))
+            i, why = _norm_id(str(f.get("id", "?")).strip()), str(f.get("reason", ""))
             if i in text:
                 what = f'{draft_id.get(i, i)} "{text[i]}"'
+            elif _DEP_ID.match(i):
+                a, b = i.split(" -> ")
+                what = f"dependency {draft_id.get(a, a)} -> {draft_id.get(b, b)}"
+            elif i == "OBS":
+                what = f'the observation "{scen["observation"]["text"]}"'
             elif i[:1] == "Q" and i[1:].isdigit() and 1 <= int(i[1:]) <= len(qs):
                 n = int(i[1:]) - 1
                 what = (f"seed question {n}" if n < n_seed else f"new question {n - n_seed}") + f' "{qs[n]["q"]}"'
@@ -436,44 +535,58 @@ def _write(path: Path, text: str) -> None:
 
 
 def generate_batch(batch: list[tuple[str, int, str]], ctx: dict) -> list[tuple[dict | None, list[dict]]]:
-    """Draft -> code checks -> validator for several scenarios drafted in ONE generator request; the rejected ones are
-    redrafted together, each with its reasons. Returns (scenario or None, attempt log) per job. Depends only on files
-    on disk before the batch and on the LLM cache, so a batch cut short by a quota stop replays from cache."""
+    """Draft -> code checks -> validator for up to dataset.scenarios_per_request scenarios of ONE family, drafted in
+    one generator request; each rejected one is then redrafted ALONE with its reasons (and the batch's other
+    specifics to avoid). Returns (scenario or None, attempt log) per job. Depends only on files on disk before the
+    batch and on the LLM cache, so a batch cut short by a quota stop replays from cache."""
     cfg, ds = ctx["cfg"], ctx["cfg"]["dataset"]
-    items = []
-    for fid, k, split in batch:
-        fam = ctx["fams"][fid]
-        k0 = min(k_ for f_, k_, _ in batch if f_ == fid)  # earlier scenarios = written before this batch
-        earlier = [s for s in ctx["siblings"](fid) if s["generation"]["index"] < k0]
-        items.append({"fid": fid, "k": k, "split": split, "fam": fam, "plan": make_plan(fam, k, cfg),
-                      "earlier": earlier, "feedback": [], "log": [], "scen": None,
-                      "avoid": list(dict.fromkeys(x for s in earlier for x in s["generation"]["specifics"])),
-                      "meta": {"generator_model": ds["generator_model"], "validator_model": ds["validator_model"],
-                               "seed_version": ctx["seed_version"], "seed_sha": family_sha(fam),
-                               "n_seed_questions": len(fam["eval_questions"]), "prompt_sha": PROMPT_SHA}})
-    pending = items
-    for attempt in range(ds["max_regenerations"] + 1):
-        if not pending:
-            break
+    fid = batch[0][0]
+    assert all(f == fid for f, _, _ in batch), "a batch holds one family"
+    fam = ctx["fams"][fid]
+    k0 = min(k for _, k, _ in batch)
+    earlier = [s for s in ctx["siblings"](fid) if s["generation"]["index"] < k0]  # written before this batch
+    avoid = list(dict.fromkeys(x for s in earlier for x in s["generation"]["specifics"]))
+    meta = {"generator_model": ds["generator_model"], "validator_model": ds["validator_model"],
+            "seed_version": ctx["seed_version"], "seed_sha": family_sha(fam),
+            "n_seed_questions": len(fam["eval_questions"]), "prompt_sha": PROMPT_SHA}
+    items = [{"fid": fid, "k": k, "split": split, "fam": fam, "plan": make_plan(fam, k, cfg), "earlier": earlier,
+              "feedback": [], "log": [], "scen": None, "specifics": [], "avoid": avoid, "meta": meta}
+             for _, k, split in batch]
+
+    def request(its: list[dict], attempt: int) -> None:
+        slots = [(it["plan"], it["avoid"] + ([x for o in items if o is not it for x in o["specifics"]] if attempt
+                                             else []), it["feedback"]) for it in its]
         n0 = len(llm.usage_log)
-        raw = llm.try_json_valid(gen_prompt([(it["fam"], it["plan"], it["avoid"], it["feedback"]) for it in pending]),
-                                 lambda x: isinstance(x.get("scenarios"), list) and len(x["scenarios"]) == len(pending),
+        raw = llm.try_json_valid(gen_prompt(fam, slots),
+                                 lambda x: isinstance(x.get("scenarios"), list) and len(x["scenarios"]) == len(its),
                                  system=GEN_SYSTEM, model=ds["generator_model"], max_tokens=ds["generator_max_tokens"],
                                  cfg=cfg)
-        ctx["requests"] += [{"kind": "generate", "scenarios": [scenario_id(it["fid"], it["k"]) for it in pending], **u}
+        ctx["requests"] += [{"kind": "generate", "scenarios": [scenario_id(fid, it["k"]) for it in its], **u}
                             for u in llm.usage_log[n0:]]
-        for it, r in zip(pending, raw["scenarios"] if raw else [None] * len(pending)):
+        for it, r in zip(its, raw["scenarios"] if raw else [None] * len(its)):
             _check(it, r if isinstance(r, dict) else None, attempt, items, ctx)
-        pending = [it for it in pending if not it["scen"]]
+
+    request(items, 0)
+    for attempt in range(1, ds["max_regenerations"] + 1):
+        for it in [it for it in items if not it["scen"]]:
+            request([it], attempt)
     return [(it["scen"], it["log"]) for it in items]
+
+
+def _fillers(scen: dict) -> list[str]:
+    return [m["text"] for m in scen["memories"] if scen["gold"]["roles"].get(m["id"]) == "filler"]
 
 
 def _check(it: dict, raw: dict | None, attempt: int, items: list[dict], ctx: dict) -> None:
     """Code checks, then the validator, on one drafted scenario: sets it["scen"] if accepted, else it["feedback"]."""
     cfg, fam, sid = ctx["cfg"], it["fam"], scenario_id(it["fid"], it["k"])
     ds = cfg["dataset"]
-    siblings = it["earlier"] + [x["scen"] for x in items if x["scen"] and x["fid"] == it["fid"] and x["k"] < it["k"]]
-    d, problems = parse_draft(fam, raw, cfg) if raw else (None, ["the draft was not valid JSON"])
+    done = [x["scen"] for x in items if x["scen"]]
+    siblings = it["earlier"] + [s for s in done if s["generation"]["index"] < it["k"]]
+    prior = ctx["fillers"].get(it["split"], []) + [t for s in done for t in _fillers(s)]
+    d, problems, dropped = parse_draft(fam, raw, it["plan"], cfg, prior) if raw else (
+        None, ["the draft was not valid JSON"], [])
+    it["specifics"] = [str(x) for x in _list(raw, "specifics")] if raw else it["specifics"]
     stage, checks, ignored = "draft", None, []
     if d:
         scen, draft_id = assemble(fam, d, it["plan"], it["k"], {**it["meta"], "attempts": attempt + 1})
@@ -488,12 +601,16 @@ def _check(it: dict, raw: dict | None, attempt: int, items: list[dict], ctx: dic
         checks = Counter(r[1] for r in problems if r[0] == "(") if v else None
         checks = {c: checks[c] for c in CHECKS.values()} if v else None
     it["log"].append({"scenario": sid, "family": it["fid"], "attempt": attempt, "stage": stage,
-                      "accepted": not problems, "checks": checks, "reasons": problems, "ignored": ignored})
+                      "accepted": not problems, "checks": checks, "reasons": problems, "ignored": ignored,
+                      "dropped": dropped})
     if problems:
         it["feedback"] = problems[:ds["feedback_max"]]
     else:
         it["scen"] = scen
 
+
+DROP_KINDS = ("duplicates core memory", "stock template", "on the change's domain", "repeats a filler",
+              "hard negative was dropped")  # summary keys: substrings of screen_added / parse_draft drop lines
 
 VERIFY_COLS = ["scenario", "item", "label", "text", "gold_answer", "depends_on", "ok", "note"]
 
@@ -543,10 +660,17 @@ def run(out: Path, jobs: list[tuple[str, int, str]], fams: dict, split_of: dict,
     if mixed := sorted({json.loads(p.read_text(encoding="utf-8"))["generation"]["generator_model"]
                         for p in out.glob("*/*.json")} - {gen}):
         raise SystemExit(f"{out} already has scenarios from generator {mixed}; one generator per dataset, not {gen!r}")
+    fillers: dict[str, list[str]] = {}  # split -> filler texts of its scenarios on disk (split-level repeat check)
+    for p in sorted(out.glob("*/*.json")):
+        fillers.setdefault(p.parent.name, []).extend(_fillers(json.loads(p.read_text(encoding="utf-8"))))
     ctx = {"cfg": cfg, "fams": fams, "split_of": split_of, "seed_version": seed_version, "siblings": siblings,
-           "ref": vd.reference_texts(), "requests": []}
+           "ref": vd.reference_texts(), "requests": [], "fillers": fillers}
     n, done = cfg["dataset"]["scenarios_per_request"], 0
-    for batch in (jobs[i:i + n] for i in range(0, len(jobs), n)):  # fixed chunks, so a resumed batch hits the cache
+    by_fam: dict[str, list] = {}
+    for j in jobs:
+        by_fam.setdefault(j[0], []).append(j)
+    # per family, fixed chunks of n scenarios, so a resumed batch hits the cache
+    for batch in (js[i:i + n] for js in by_fam.values() for i in range(0, len(js), n)):
         ids = [scenario_id(fid, k) for fid, k, _ in batch]
         paths = [out / split / f"{sid}.json" for sid, (_, _, split) in zip(ids, batch)]
         if all(p.exists() for p in paths):
@@ -574,6 +698,7 @@ def run(out: Path, jobs: list[tuple[str, int, str]], fams: dict, split_of: dict,
             _write(out / "log" / f"{sid}.jsonl", "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in log))
             if scen:
                 _write(path, json.dumps(scen, indent=2, ensure_ascii=False))
+                fillers.setdefault(path.parent.name, []).extend(_fillers(scen))
                 if path.parent.name == "test":
                     append_verify(out, scen)
                 done += 1
@@ -596,6 +721,7 @@ def summarize(out: Path) -> dict:
             "rejected_by_stage": dict(Counter(a["stage"] for a in rejected)),
             "validator_checks_failed": dict(Counter(c for a in rejected for c, n in (a["checks"] or {}).items() if n)),
             "failed": [lg[0]["scenario"] for lg in logs if not lg[-1]["accepted"]],
+            "dropped": dict(Counter(k for a in attempts for x in a.get("dropped", []) for k in DROP_KINDS if k in x)),
             "requests": {kind: _token_stats([r for r in reqs if r["kind"] == kind]) for kind in ("generate", "validate")}}
 
 

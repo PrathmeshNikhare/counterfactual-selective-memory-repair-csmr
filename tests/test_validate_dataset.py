@@ -106,3 +106,12 @@ def test_family_near_dups():
     errs = vd.family_near_dups(its, seeds, LIM["near_dup_cosine"])
     assert any("f__02.json: observation too close to its seed" in e for e in errs)
     assert any("same-family" in e and "f__00" in e and "f__01" in e for e in errs) and len(errs) == 2
+
+
+def test_fillers_must_not_repeat_across_scenarios_of_a_split(fake_embed):
+    items = [{"name": "train/a.json", "split": "train", "fillers": ["The user knits scarves.", "Filler a2."]},
+             {"name": "train/b.json", "split": "train", "fillers": ["The user knits scarves.", "Filler b2."]},
+             {"name": "val/c.json", "split": "val", "fillers": ["The user knits scarves."]},
+             {"name": "val/d.json", "split": "val", "fillers": ["Filler d1.", "Filler d1."]}]  # same scenario: ok here
+    errs = vd.split_filler_dups(items, 0.92)
+    assert len(errs) == 1 and errs[0].startswith("split train: filler repeated") and "a.json" in errs[0]

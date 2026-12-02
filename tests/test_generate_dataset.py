@@ -3,6 +3,7 @@ redraft with reasons, resume and sharding work."""
 import csv
 import json
 import re
+import sys
 import zlib
 
 import diskcache
@@ -46,7 +47,8 @@ def draft(fam, tag="a", n_hn=10, n_total=34, n_pers=4, n_newq=2):
 
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
-    """LLM stub: generator model -> one draft per SEED in the prompt (tag = generator calls so far + position),
+    """LLM stub: generator model -> one draft per SCENARIO slot of the prompt's SEED family (tag = family, generator
+    calls so far, position),
     validator -> verdicts[i] in turn (last one repeats); the validator call numbered quota_at raises QuotaExhausted.
     Returns the call log."""
     monkeypatch.setattr(llm, "_cache", diskcache.Cache(str(tmp_path / "cache")))
@@ -59,8 +61,9 @@ def fake(monkeypatch, tmp_path):
         state["calls"].append((model, prompt))
         if model == DS["generator_model"]:
             n = sum(m == model for m, _ in state["calls"])
+            f = re.search(r"SEED family (\S+) ", prompt).group(1)
             return json.dumps({"scenarios": [draft(FAMS[f], tag=f"{f}-{n}-{i}")
-                                             for i, f in enumerate(re.findall(r"SEED family (\S+) ", prompt))]})
+                                             for i in range(prompt.count("=== SCENARIO"))]})
         assert model == DS["validator_model"]
         n = sum(m == model for m, _ in state["calls"])
         if n == state["quota_at"]:
@@ -110,9 +113,9 @@ def test_pending_follows_verify_labels(fake, tmp_path):
     assert any(q.get("pending") for q in s["gold"]["eval_questions"])
 
 
-def test_ids_shuffled_and_times_spread():
+def test_ids_shuffled_and_times_spread(fake):
     fam = FAMS[FAM]
-    d, problems = gd.parse_draft(fam, draft(fam), CFG)
+    d, problems, _ = gd.parse_draft(fam, draft(fam), gd.make_plan(fam, 0, CFG), CFG)
     assert problems == []
     roots, oldest_core = set(), 0
     for k in range(12):
@@ -131,21 +134,22 @@ def test_ids_shuffled_and_times_spread():
     assert len(roots) > 3 and oldest_core < 12
 
 
-def test_draft_problems_are_reported():
+def test_draft_problems_are_reported(fake):
     fam = FAMS[FAM]
     bad = draft(fam, n_hn=3)
     bad["core_memories"] = bad["core_memories"][1:]
     bad["new_questions"][0]["depends_on"] = ["F1"]
-    _, problems = gd.parse_draft(fam, bad, CFG)
+    _, problems, _ = gd.parse_draft(fam, bad, gd.make_plan(fam, 0, CFG), CFG)
     text = "\n".join(problems)
     assert "core_memories must rewrite exactly" in text and "3 hard_negatives" in text and "new_questions" in text
 
 
-def test_surplus_fillers_trimmed_to_max():
+def test_surplus_fillers_trimmed_to_plan(fake):
     fam = FAMS[FAM]
-    d, problems = gd.parse_draft(fam, draft(fam, n_total=50, n_pers=7), CFG)
-    assert problems == []
-    assert len(d["core"]) + len(d["hn"]) + len(d["fill"]) == DS["memories_max"]
+    plan = gd.make_plan(fam, 0, CFG)
+    d, problems, dropped = gd.parse_draft(fam, draft(fam, n_total=50, n_pers=7), plan, CFG)
+    assert problems == [] and dropped == []
+    assert len(d["core"]) + len(d["hn"]) + len(d["fill"]) == len(fam["core_memories"]) + plan["n_hn"] + plan["n_fill"]
     assert len(d["pers"]) == DS["persistence_max"]
 
 
@@ -153,7 +157,7 @@ def test_seed_copy_rejected(fake, tmp_path):
     fam = FAMS[FAM]
     raw = draft(fam)
     raw["core_memories"][0]["text"] = fam["core_memories"][0]["text"]  # verbatim seed text
-    d, _ = gd.parse_draft(fam, raw, CFG)
+    d, _, _ = gd.parse_draft(fam, raw, gd.make_plan(fam, 0, CFG), CFG)
     s, _ = gd.assemble(fam, d, gd.make_plan(fam, 0, CFG), 0, {})
     errs = gd.code_checks(s, d, fam, "test", SPLIT_OF, ["x"], [], CFG)
     assert any("too close to the seed" in e for e in errs)
@@ -189,30 +193,32 @@ def test_later_scenarios_avoid_earlier_specifics(fake, tmp_path):
     _run(tmp_path, per_family=DS["scenarios_per_request"] + 1)  # two batches
     gen_prompts = [p for m, p in fake["calls"] if m == DS["generator_model"]]
     assert len(gen_prompts) == 2 and gen_prompts[0].count("=== SCENARIO") == DS["scenarios_per_request"]
-    assert "Earlier scenarios" not in gen_prompts[0] and f"Brand-{FAM}-1-0" in gen_prompts[1]
+    assert "Other scenarios" not in gen_prompts[0] and f"Brand-{FAM}-1-0" in gen_prompts[1]
 
 
 THREE = [FAM, "weak_evidence__job", next(f for f in FAMS if SPLIT_OF[f] == "val")]
 
 
-def test_batch_is_one_request_and_only_rejects_are_redrafted(fake, tmp_path):
-    fake["verdicts"] = [PASS, {**PASS, "unsupported_answers": [{"id": "Q1", "reason": "wrong"}]}, PASS]
-    assert _run(tmp_path, THREE) == 3
+def test_batch_is_one_family_and_rejects_are_redrafted_alone(fake, tmp_path):
+    fake["verdicts"] = [PASS, {**PASS, "unsupported_answers": [{"id": "Q1", "reason": "wrong"}]}, PASS, PASS]
+    assert _run(tmp_path, [FAM, "weak_evidence__job"], per_family=3) == 6
     gen_prompts = [p for m, p in fake["calls"] if m == DS["generator_model"]]
-    assert len(gen_prompts) == 2 and gen_prompts[0].count("=== SCENARIO") == 3
-    assert gen_prompts[1].count("=== SCENARIO") == 1 and "wrong" in gen_prompts[1]
-    redrafted = re.search(r"SEED family (\S+) ", gen_prompts[1]).group(1)
-    logs = {f: (tmp_path / "out" / "log" / f"{f}__00.jsonl").read_text("utf-8").count("\n") for f in THREE}
-    assert logs[redrafted] == 2 and sum(logs.values()) == 4
+    fams = [re.search(r"SEED family (\S+) ", p).group(1) for p in gen_prompts]
+    assert [p.count("=== SCENARIO") for p in gen_prompts] == [3, 1, 3] and fams == [FAM, FAM, "weak_evidence__job"]
+    assert all(p.count("SEED family") == 1 for p in gen_prompts)
+    assert "independent people" in gen_prompts[0] and "independent people" not in gen_prompts[1]
+    assert "wrong" in gen_prompts[1] and f"Brand-{FAM}-1-0" in gen_prompts[1]  # avoids the batch's other specifics
+    logs = [(tmp_path / "out" / "log" / f"{FAM}__{k:02d}.jsonl").read_text("utf-8").count("\n") for k in range(3)]
+    assert logs == [1, 2, 1]
 
 
 def test_quota_stop_mid_batch_resumes_from_cache(fake, tmp_path):
     fake["quota_at"] = 2  # validator quota runs out on the batch's second scenario
     with pytest.raises(SystemExit, match="rerun the same command"):
-        _run(tmp_path, THREE)
+        _run(tmp_path, per_family=3)
     assert not list((tmp_path / "out").glob("*/*.json"))
     fake["quota_at"] = None
-    assert _run(tmp_path, THREE) == 3
+    assert _run(tmp_path, per_family=3) == 3
     assert sum(m == DS["generator_model"] for m, _ in fake["calls"]) == 1  # the draft came from the cache
 
 
@@ -258,9 +264,9 @@ def test_refuses_to_mix_generators(fake, tmp_path):
         gd.run(tmp_path / "out", jobs, FAMS, SPLIT_OF, VERSION, other)
 
 
-def test_inapplicable_findings_are_ignored_but_logged():
+def test_inapplicable_findings_are_ignored_but_logged(fake):
     fam = FAMS[FAM]
-    d, _ = gd.parse_draft(fam, draft(fam), CFG)
+    d, _, _ = gd.parse_draft(fam, draft(fam), gd.make_plan(fam, 0, CFG), CFG)
     s, draft_id = gd.assemble(fam, d, gd.make_plan(fam, 0, CFG), 0, {"n_seed_questions": 3})
     roles = s["gold"]["roles"]
     root = next(i for i, r in roles.items() if r == "root")
@@ -271,3 +277,78 @@ def test_inapplicable_findings_are_ignored_but_logged():
     kept, ignored = gd.validator_reasons(v, s, draft_id)
     assert kept == [f'(a) {draft_id[filler]} "{next(m["text"] for m in s["memories"] if m["id"] == filler)}": y']
     assert len(ignored) == 3 and ignored[0].startswith("(a) M1 ")  # the root is seed M1
+
+
+# ---------------------------------------------------------------- fillers, drops, validator checks (e)/(f)
+def test_filler_topics_per_scenario_never_the_family_domain():
+    fam = FAMS[FAM]  # domain vehicle
+    plans = [gd.make_plan(fam, k, CFG) for k in range(3)]
+    banned = {t for t, doms in DS["filler_topics"].items() if fam["domain"] in doms}
+    for p in plans:
+        assert len(p["filler_topics"]) == p["n_fill"] + DS["filler_spare"] == len(set(p["filler_topics"]))
+        assert not banned & set(p["filler_topics"])
+    assert len({tuple(p["filler_topics"]) for p in plans}) == 3
+    prompt = gd.gen_prompt(fam, [(p, [], []) for p in plans])
+    assert prompt.count("SEED family") == 1 and prompt.count("=== SCENARIO") == 3
+    assert f"F1: {plans[1]['filler_topics'][0]}" in prompt and "already in the scenario" in prompt
+
+
+def test_core_duplicates_and_bad_fillers_are_dropped_not_rejected(fake, tmp_path):
+    fam = FAMS[FAM]
+    raw = draft(fam, n_total=36)
+    raw["hard_negatives"].append({"id": "H11", "text": raw["core_memories"][4]["text"], "entity": "user",
+                                  "attribute": "dup", "source": "user"})  # repeats a core hard negative
+    raw["new_questions"].append({"q": "About the dup?", "gold_answer": "x", "depends_on": ["H11"]})
+    raw["fillers"][0]["text"] = "The user's favourite colour is teal."
+    raw["fillers"][1]["text"] = raw["observation"]                       # on the change's domain
+    raw["fillers"][2]["text"] = "The user restores old Lambretta scooters."
+    plan = gd.make_plan(fam, 0, CFG)
+    d, problems, dropped = gd.parse_draft(fam, raw, plan, CFG, prior_fillers=["The user restores old Lambretta scooters."])
+    assert problems == [], problems
+    text = "\n".join(dropped)
+    assert "H11" in text and "duplicates core memory M5" in text and "its hard negative was dropped" in text
+    assert "F1 " in text and "stock template" in text
+    assert "F2 " in text and "on the change's domain" in text and "F3 " in text and "repeats a filler" in text
+    assert "H11" not in d["hn"] and not {"F1", "F2", "F3"} & set(d["fill"])
+    assert all("About the dup" not in q["q"] for q in d["new_questions"])
+
+
+def test_drops_are_logged_and_too_many_drops_reject(fake, tmp_path):
+    fam = FAMS[FAM]
+    raw = draft(fam)
+    for h in raw["hard_negatives"][:5]:
+        h["text"] = raw["core_memories"][0]["text"]
+    d, problems, dropped = gd.parse_draft(fam, raw, gd.make_plan(fam, 0, CFG), CFG)
+    assert d is None and any("hard_negatives (after drops)" in p for p in problems) and len(dropped) >= 5
+
+
+def test_fillers_do_not_repeat_across_the_split(fake, tmp_path, monkeypatch):
+    real = draft
+
+    def same_fillers(fam, tag="a", **kw):  # every draft uses the same filler texts
+        r = real(fam, tag, **kw)
+        for i, f in enumerate(r["fillers"]):
+            f["text"] = f"Shared filler {i}."
+        return r
+    monkeypatch.setattr(sys.modules[__name__], "draft", same_fillers)
+    assert _run(tmp_path, per_family=2) == 1  # 2nd scenario loses all its fillers -> too few memories -> fails
+    logs = [json.loads(x) for x in (tmp_path / "out" / "log" / f"{FAM}__01.jsonl").read_text("utf-8").splitlines()]
+    assert all(any("repeats a filler" in x for x in a["dropped"]) for a in logs)
+    first = json.loads(next((tmp_path / "out").glob(f"*/{FAM}__00.json")).read_text(encoding="utf-8"))
+    assert gd._fillers(first)  # the first scenario kept its fillers
+    assert gd.summarize(tmp_path / "out")["dropped"]["repeats a filler"] > 0
+
+
+def test_validator_sees_seed_observation_and_judges_dependencies(fake, tmp_path):
+    fake["verdicts"] = [{**PASS, "label_problems": [{"id": "M1->M2", "reason": "no longer relies"}],
+                         "observation_kind": [{"id": "OBS", "reason": "a purchase, not a theft"}]}, PASS]
+    assert _run(tmp_path) == 1
+    p = [p for m, p in fake["calls"] if m == DS["validator_model"]][0]
+    assert FAMS[FAM]["observation"]["text"] in p and '"observation_kind"' in p
+    log = [json.loads(x) for x in (tmp_path / "out" / "log" / f"{FAM}__00.jsonl").read_text("utf-8").splitlines()]
+    assert log[0]["checks"]["f"] == 1 and any(r.startswith("(f) the observation") for r in log[0]["reasons"])
+    s = json.loads(next((tmp_path / "out").glob(f"*/{FAM}__00.json")).read_text(encoding="utf-8"))
+    a, b = s["gold"]["dependencies"][0]
+    v = {**PASS, "label_problems": [{"id": f"{a} → {b}", "reason": "x"}, {"id": f"{b} -> {a}", "reason": "y"}]}
+    kept, ignored = gd.validator_reasons(v, s, {})
+    assert kept == [f"(e) dependency {a} -> {b}: x"] and len(ignored) == 1  # reversed pair is not a gold dependency

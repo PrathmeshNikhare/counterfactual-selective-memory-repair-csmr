@@ -29,6 +29,13 @@ llm:
     openai/gpt-oss-20b:           # pipeline + QA judge, effort medium (FIXED method setting, SPEC 1.2)
       {<<: *openrouter, params: {reasoning_effort: medium,
                                  extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
+    # Generator SCREENING candidates (2026-12-02; not the dataset's generator until the user picks one).
+    qwen/qwen3.7-flash:           # Alibaba is its only provider
+      {<<: *openrouter, params: {extra_body: {provider: {order: [alibaba], allow_fallbacks: false},
+                                              usage: {include: true}}}}
+    z-ai/glm-5.3-flash:
+      {<<: *openrouter, params: {extra_body: {provider: {order: [novita], allow_fallbacks: false},
+                                              usage: {include: true}}}}
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
 
@@ -164,7 +171,7 @@ dataset:
   # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
   generator_model: "deepseek/deepseek-v4-flash"  # OpenRouter (llm.endpoints); ONE generator for the whole dataset
   validator_model: "openai/gpt-oss-120b"  # OpenRouter -> Groq
-  scenarios_per_request: 5     # scenarios drafted per generator request (redrafts of a batch's rejects share one too)
+  scenarios_per_request: 3     # scenarios of ONE family drafted per generator request; a rejected one is redrafted alone
   generator_max_tokens: 60000  # per request; Gemini counts thinking tokens in max_tokens
   validator_max_tokens: 4500
   max_regenerations: 3         # redrafts after a rejection; then the scenario is logged as failed
@@ -177,3 +184,66 @@ dataset:
   session_minutes: 90          # max offset of a memory within its session
   persistence_days: [1, 45]    # persistence memories fall this many days after the observation
   feedback_max: 8              # rejection reasons passed back to the generator on a redraft
+  # Fillers: each scenario gets its own topics (one per filler), drawn per scenario from filler_topics minus those
+  # tagged with the family's domain. Dropped (and logged), not rejected: a filler matching filler_banned_patterns,
+  # one closer than filler_max_core_cosine to the observation or a core memory (on the change's domain), and one
+  # near-duplicating (near_dup_cosine) a filler of a scenario already in the split. filler_spare extra fillers are
+  # asked for so drops can be replaced. Any generated memory near-duplicating a core memory is dropped too.
+  filler_spare: 3
+  filler_max_core_cosine: 0.5
+  filler_banned_patterns: ["\\bfavou?rite\\b"]  # stock "The user's favourite X is Y" facts
+  filler_topics:                # topic -> domains it touches (excluded for families of those domains)
+    a dish they cook at home: [diet]
+    a cafe or street-food stall they go to: [diet]
+    a cooking class or recipe they are learning: [diet]
+    a memorable meal on a trip: [diet]
+    a sport they play: [health_habit]
+    their sleep routine: [health_habit]
+    an allergy or minor health condition: [health_habit]
+    a fitness class or yoga style: [health_habit]
+    a sibling (name and what they do): [relationship]
+    a grandparent or older relative: [relationship]
+    a childhood friend: [relationship]
+    a wedding or family function they attended: [relationship]
+    a neighbour: [residence]
+    house plants or a balcony garden: [residence]
+    their hometown: [residence]
+    something they bought for their home: [residence]
+    a colleague: [job]
+    a work tool or skill they use at their job: [job, devices]
+    a language they are learning: [education]
+    an online course or certificate: [education]
+    their school or college days: [education]
+    a video game they play: [devices]
+    an app they use daily: [devices]
+    a savings or investment habit: [finances]
+    how they usually pay for things: [finances]
+    a bicycle or two-wheeler they ride: [vehicle]
+    their usual commute: [vehicle, job]
+    a relative's pet: [pet]
+    a pet they had as a child: [pet]
+    a musical instrument they play: []
+    a singer or band they listen to: []
+    a book or author they are reading: []
+    a TV series they are watching: []
+    a film they watched recently: []
+    a podcast they follow: []
+    a sports team they support: []
+    a board or card game: []
+    a craft hobby (pottery, knitting, woodwork, ...): []
+    photography or drawing: []
+    a past trip: []
+    a trip they are planning: []
+    a festival or celebration they observe: []
+    a volunteering activity: []
+    a club or community group: []
+    a collection they keep (stamps, coins, records, ...): []
+    a clothing or shoe brand they wear: []
+    a museum, exhibition or concert they went to: []
+    a puzzle habit (crossword, sudoku, ...): []
+    a weekly chore or errand: []
+    a dance form they practise: []
+    a stargazing, birdwatching or nature interest: []
+    a newspaper or magazine they read: []
+    a skill they picked up recently: []
+    a gift they gave or received: []

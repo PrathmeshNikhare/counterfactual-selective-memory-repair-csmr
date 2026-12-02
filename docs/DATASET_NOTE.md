@@ -85,7 +85,15 @@ in a top-level `"family"` field (`load_scenario` ignores it).
 `splits.json` assigns families before any generation (test 18 / val 8 / train 34; every category in val, counts
 per category and per domain differ by at most 1 within a split), so all scenarios from one family stay in one split.
 
+Generation (`eval/generate_dataset.py`, module docstring has the details): 3 scenarios of ONE family per generator
+request, told to differ in names, places, brands and numbers; a rejected scenario is redrafted alone. Each scenario's
+fillers follow topics drawn for it from `dataset.filler_topics`, minus topics tagged with the family's domain.
+Generated memories that duplicate a core memory (core hard negatives included), and fillers that are stock templates
+("favourite X"), sit on the change's domain or repeat a filler already in the split, are dropped and logged, not
+rejected. The validator model also checks (e) that every REVISE/REVOKE/VERIFY/CONDITIONAL core memory is still
+affected as labeled and every gold dependency still holds, and (f) that the observation is the seed's kind of change.
+
 `python eval/validate_dataset.py` checks the seeds and every `data/generated/<split>/*.json` (schema, gold rules
 above, 30–40 memories, persistence dated after the observation, family/split match, near-duplicates within a
-scenario, across splits and against dev/showcase), and prints count tables per split × category / domain / action.
+scenario, across splits and against dev/showcase, fillers repeated across a split's scenarios), and prints count tables per split × category / domain / action.
 Limits are in `config.yaml` → `dataset`.

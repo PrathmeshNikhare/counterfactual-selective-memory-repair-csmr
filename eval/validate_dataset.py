@@ -10,7 +10,8 @@ no later than the observation, 3-5 persistence memories dated after it, the scen
 splits.json, and each family of a split with scenarios has dataset.scenarios_per_family[split] of them.
 Both: an eval question has `pending: true` iff it depends on a VERIFY memory. Near-duplicates (MiniLM cosine >
 dataset.near_dup_cosine): texts within one family/scenario, observations across splits (leakage), a scenario's
-observation against its seed's and its family's other scenarios', and every text against data/dev + data/showcase.
+observation against its seed's and its family's other scenarios', every text against data/dev + data/showcase, and
+fillers (gold.roles) across the scenarios of a split.
 --per-family N overrides the expected scenarios per family (a pilot). Prints count tables per split x category / domain / action; exits 1 on any error."""
 from __future__ import annotations
 
@@ -171,7 +172,8 @@ def check_scenario(path: Path, split: str, split_of: dict[str, str], lim: dict) 
         e.append(f"{w}: family {d['family']!r} is in split {split_of.get(d['family'])!r}, not {split!r}")
     item = {"name": w, "split": split, "family": d["family"], "category": d["category"], "domain": d["domain"],
             "obs": d["observation"]["text"], "actions": g.get("actions", {}),
-            "texts": _texts(mems + pers, d["observation"]), "questions": [q["q"] for q in g.get("eval_questions", [])]}
+            "texts": _texts(mems + pers, d["observation"]), "questions": [q["q"] for q in g.get("eval_questions", [])],
+            "fillers": [m["text"] for m in mems if g.get("roles", {}).get(m.get("id")) == "filler"]}
     return e, item
 
 
@@ -231,6 +233,19 @@ def family_near_dups(scen_items: list[dict], seed_items: list[dict], thr: float)
     return e
 
 
+def split_filler_dups(scen_items: list[dict], thr: float) -> list[str]:
+    """Fillers (gold.roles == "filler") must not repeat across the scenarios of a split (cosine > thr)."""
+    e = []
+    for split in sorted({it["split"] for it in scen_items}):
+        rows = [(it["name"], t) for it in scen_items if it["split"] == split for t in it.get("fillers", [])]
+        if not rows:
+            continue
+        v = embed([t for _, t in rows])
+        e += [f"split {split}: filler repeated across scenarios ({s:.2f}): {rows[i][0]} {rows[i][1]!r} / "
+              f"{rows[j][0]} {rows[j][1]!r}" for i, j, s in _pairs(v, v, thr, True) if rows[i][0] != rows[j][0]]
+    return e
+
+
 def stats(items: list[dict]) -> str:
     df = pd.DataFrame(items)
     acts = pd.DataFrame([{"split": it["split"], "action": a} for it in items for a in it["actions"].values()])
@@ -258,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     errs += check_counts(scen_items, split_of, per_family)
     ref = reference_texts()
     errs += family_near_dups(scen_items, seed_items, lim["near_dup_cosine"]) if scen_items else []
+    errs += split_filler_dups(scen_items, lim["near_dup_cosine"])
     for label, items in (("seed families", seed_items), ("scenarios", scen_items)):
         if items:
             errs += near_dups(items, ref, lim["near_dup_cosine"])
