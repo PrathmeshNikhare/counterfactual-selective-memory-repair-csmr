@@ -69,7 +69,8 @@ class BudgetExhausted(QuotaExhausted):
 
 def _check_budget(ep: dict | None, client, cfg: dict) -> None:
     """Refuse a request once the key's total spend reaches ep["budget_usd"]. Spend = the provider's /key usage
-    (OpenRouter), re-read every budget_check_s, plus the cost of this process's responses since that read."""
+    (OpenRouter), re-read every budget_check_s, plus the cost of this process's responses since that read. /key lags
+    the responses by several seconds, so a re-read never lowers the estimate below the previous read + local costs."""
     if not ep or "budget_usd" not in ep:
         return
     s = _spend.setdefault(ep["base_url"], {"t": -1e9})
@@ -77,7 +78,8 @@ def _check_budget(ep: dict | None, client, cfg: dict) -> None:
         req = urllib.request.Request(ep["base_url"].rstrip("/") + "/key",
                                      headers={"Authorization": f"Bearer {client.api_key}"})
         with urllib.request.urlopen(req, timeout=30) as r:
-            s.update(key_usage=float(json.loads(r.read())["data"]["usage"]), local=0.0, t=time.monotonic())
+            read = float(json.loads(r.read())["data"]["usage"])
+        s.update(key_usage=max(read, s.get("key_usage", 0.0) + s.get("local", 0.0)), local=0.0, t=time.monotonic())
     if s["key_usage"] + s["local"] >= ep["budget_usd"]:
         raise BudgetExhausted(f"LLM budget ${ep['budget_usd']} reached on {ep['base_url']} "
                               f"(spent ${s['key_usage'] + s['local']:.4f}) - top up or raise budget_usd; "

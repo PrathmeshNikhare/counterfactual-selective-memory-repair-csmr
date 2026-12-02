@@ -257,3 +257,27 @@ def test_budget_guard_refuses_once_key_spend_reaches_budget(monkeypatch):
     with pytest.raises(llm.BudgetExhausted):                       # 0.90 + 0.15 local >= 1.0, no new /key read
         llm._complete("m", None, "q", False, 8, cfg)
     assert reads == ["https://or.test/api/v1/key"]
+
+
+def test_budget_guard_keeps_local_spend_when_key_read_lags(monkeypatch):
+    """/key reported 0.0068 while 0.0091 had been spent (lag seen on OpenRouter): the re-read must not drop it."""
+    from csmr.config import load_config
+    cfg = load_config()
+    cfg["llm"]["budget_check_s"] = 0  # re-read /key before every request
+    ep = {"base_url": "https://or.test/api/v1", "key_env": "K", "budget_usd": 1.0}
+    reported = iter([b'{"data": {"usage": 0.5}}'] * 3)  # /key never catches up in this test
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return next(reported)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", lambda req, timeout: Resp())
+    monkeypatch.setattr(llm, "_spend", {})
+    client = type("C", (), {"api_key": "k"})()
+    llm._check_budget(ep, client, cfg["llm"])                      # read 0.5
+    llm._spend[ep["base_url"]]["local"] += 0.3                     # a response costing 0.3; /key still says 0.5
+    llm._check_budget(ep, client, cfg["llm"])                      # lagging read: estimate stays 0.8, not 0.5
+    assert llm._spend[ep["base_url"]]["key_usage"] == pytest.approx(0.8)
+    llm._spend[ep["base_url"]]["local"] += 0.25
+    with pytest.raises(llm.BudgetExhausted):                       # 1.05 spent, /key still says 0.5
+        llm._check_budget(ep, client, cfg["llm"])
