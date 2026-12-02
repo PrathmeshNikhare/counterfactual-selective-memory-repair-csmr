@@ -214,7 +214,8 @@ def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatc
     cfg = load_config()
     cfg["llm"]["endpoints"] = {"v": {"params": {"reasoning_effort": "low"}}}
     seen = []
-    usage = type("U", (), {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})()
+    usage = type("U", (), {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                           "completion_tokens_details": type("D", (), {"reasoning_tokens": 3})()})()
 
     def create(**kw):
         seen.append(kw)
@@ -227,7 +228,7 @@ def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatc
     assert llm._complete("v", None, "p", False, 8, cfg) == "ok"
     assert seen[0]["reasoning_effort"] == "low"
     assert llm.usage_log == [{"model": "v", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
-                              "cost": None}]
+                              "cost": None, "reasoning_tokens": 3}]
 
 
 def test_budget_guard_refuses_once_key_spend_reaches_budget(monkeypatch):

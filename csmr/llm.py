@@ -135,7 +135,9 @@ def _complete(model: str, system: str | None, prompt: str, json_mode: bool, max_
             )
             u = getattr(r, "usage", None)
             usage_log.append({"model": model, **{k: getattr(u, k, None) for k in
-                                                 ("prompt_tokens", "completion_tokens", "total_tokens", "cost")}})
+                                                 ("prompt_tokens", "completion_tokens", "total_tokens", "cost")},
+                              "reasoning_tokens": getattr(getattr(u, "completion_tokens_details", None),
+                                                          "reasoning_tokens", None)})
             if ep and "budget_usd" in ep:
                 _spend[ep["base_url"]]["local"] += usage_log[-1]["cost"] or 0.0
             return r.choices[0].message.content or ""

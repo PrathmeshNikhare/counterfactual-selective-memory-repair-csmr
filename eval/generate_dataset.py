@@ -603,7 +603,7 @@ def _token_stats(rs: list[dict]) -> dict:
     """API requests of one kind (log/requests.jsonl): count, scenarios per request, mean / max tokens per request."""
     out = {"n": len(rs), "scenarios_per_request": round(float(np.mean([len(r["scenarios"]) for r in rs])), 2)
            if rs else None}
-    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+    for k in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
         v = [r[k] for r in rs if r.get(k) is not None]
         out[k] = {"mean": round(float(np.mean(v))), "max": max(v)} if v else None
     out["cost_usd"] = round(sum(r.get("cost") or 0 for r in rs), 4)

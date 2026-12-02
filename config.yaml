@@ -12,29 +12,23 @@ llm:
   quota_patterns: ["per day", "\\bTPD\\b", "\\bRPD\\b", "daily", "PerDay"]  # rate-limit text meaning the daily quota is gone (PerDay: Gemini quotaId)
   budget_check_s: 60    # re-read the key's spend from the provider this often (only endpoints with budget_usd)
   # model -> its own OpenAI-compatible endpoint (key from env var key_env); others use LLM_BASE_URL / LLM_API_KEY
-  # (Groq: pipeline + eval openai/gpt-oss-20b). Optional per endpoint: params (sent with the request), min_interval_s,
+  # Optional per endpoint: params (sent with the request), min_interval_s,
   # overload_retries (503 retries, then a clean stop), budget_usd (refuse requests once the key has spent this).
   endpoints:
-    gemini-3.6-flash: {base_url: "https://generativelanguage.googleapis.com/v1beta/openai/", key_env: GEMINI_API_KEY,
-                       min_interval_s: 12, overload_retries: 2}   # free tier ~5 requests/minute
-    openai/gpt-oss-20b: {params: {reasoning_effort: medium}} # pipeline + QA judge: FIXED method setting (SPEC 1.2); = Groq default
-    openai/gpt-oss-120b: {params: {reasoning_effort: low}}   # dataset validator; no base_url = LLM_BASE_URL (Groq)
-    # ALL-OPENROUTER ALTERNATIVE (prepared, not active). To use it: replace the three entries above with the three
-    # below, set dataset.generator_model: "deepseek/deepseek-v4-flash", add OPENROUTER_API_KEY to .env. Do it BEFORE
-    # generation (one generator per dataset) and before fit train (all gpt-oss-20b work on one provider). One key, one
-    # budget: every entry checks the key's total spend against budget_usd. Providers pinned, fallbacks off. base_url
-    # is in the cache key and the config hash, so these runs never mix with Groq-free ones. Not an overlay: run_all
-    # takes one overlay, and the test run needs config/tuned.yaml.
-    # deepseek/deepseek-v4-flash:   # generator, reasoning off
-    #   &openrouter {base_url: "https://openrouter.ai/api/v1", key_env: OPENROUTER_API_KEY, budget_usd: 5.00,
-    #                params: {extra_body: {provider: {order: [deepinfra], allow_fallbacks: false},
-    #                                      reasoning: {enabled: false}, usage: {include: true}}}}
-    # openai/gpt-oss-120b:          # validator, effort low
-    #   {<<: *openrouter, params: {reasoning_effort: low,
-    #                              extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
-    # openai/gpt-oss-20b:           # pipeline + QA judge, effort medium (fixed method setting, SPEC 1.2)
-    #   {<<: *openrouter, params: {reasoning_effort: medium,
-    #                              extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
+    # ALL-OPENROUTER (active since 2026-12-02; one key, $5 limit). Every entry checks the key's total spend (/key)
+    # against budget_usd. Providers pinned, fallbacks off. base_url is in the cache key and the config hash, so these
+    # runs never mix with the earlier Groq-free / Gemini ones. Generator: ONE for the whole dataset (deepseek).
+    # Previous free-tier entries (Gemini generator, Groq validator + pipeline via LLM_BASE_URL) are in git history (54ca8be).
+    deepseek/deepseek-v4-flash:   # generator, reasoning off
+      &openrouter {base_url: "https://openrouter.ai/api/v1", key_env: OPENROUTER_API_KEY, budget_usd: 5.00,
+                   params: {extra_body: {provider: {order: [deepinfra], allow_fallbacks: false},
+                                         reasoning: {enabled: false}, usage: {include: true}}}}
+    openai/gpt-oss-120b:          # dataset validator, effort low
+      {<<: *openrouter, params: {reasoning_effort: low,
+                                 extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
+    openai/gpt-oss-20b:           # pipeline + QA judge, effort medium (FIXED method setting, SPEC 1.2)
+      {<<: *openrouter, params: {reasoning_effort: medium,
+                                 extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
 
@@ -168,8 +162,8 @@ dataset:
   near_dup_cosine: 0.92   # MiniLM cosine above this = near-duplicate text
   scenarios_per_family: {test: 10, val: 8, train: 6}   # x 18 / 8 / 34 families = 180 / 64 / 204 = 448 (free tiers)
   # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
-  generator_model: "gemini-3.6-flash"     # Google AI Studio free tier (llm.endpoints); ONE generator for the whole dataset
-  validator_model: "openai/gpt-oss-120b"  # Groq
+  generator_model: "deepseek/deepseek-v4-flash"  # OpenRouter (llm.endpoints); ONE generator for the whole dataset
+  validator_model: "openai/gpt-oss-120b"  # OpenRouter -> Groq
   scenarios_per_request: 5     # scenarios drafted per generator request (redrafts of a batch's rejects share one too)
   generator_max_tokens: 60000  # per request; Gemini counts thinking tokens in max_tokens
   validator_max_tokens: 4500
