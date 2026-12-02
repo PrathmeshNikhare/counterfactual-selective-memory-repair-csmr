@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "source": "docs/DATASET_NOTE.md",
   "families": [
     {
@@ -632,7 +632,7 @@
         },
         {
           "id": "M3",
-          "text": "The user pays for a reserved parking spot in their apartment basement.",
+          "text": "The user pays for a reserved parking spot in their apartment basement, mainly for the Swift.",
           "entity": "user",
           "attribute": "parking",
           "source": "user",
@@ -758,7 +758,7 @@
         },
         {
           "id": "M4",
-          "text": "The user's home internet is a Kerala Vision broadband plan.",
+          "text": "The user pays for a Kerala Vision broadband plan at the Kakkanad flat.",
           "entity": "user",
           "attribute": "home_internet",
           "source": "user",
@@ -874,7 +874,7 @@
         },
         {
           "id": "M4",
-          "text": "The user's doctor asked them to get a lung function test every year.",
+          "text": "The user's doctor asked them to get a lung function test every year, mainly because they smoke.",
           "entity": "user",
           "attribute": "medical_checkup",
           "source": "user",
@@ -964,7 +964,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user drinks three cups of sweet milky tea a day.",
+          "text": "The user has a sweet tooth and drinks three cups of sweet milky tea a day.",
           "entity": "user",
           "attribute": "beverage_habit",
           "source": "user",
@@ -973,7 +973,7 @@
         },
         {
           "id": "M2",
-          "text": "The user buys a 5 kg bag of sugar every month.",
+          "text": "The user buys a 5 kg bag of sugar every month, mostly for their tea.",
           "entity": "user",
           "attribute": "grocery_purchase",
           "source": "user",
@@ -982,7 +982,7 @@
         },
         {
           "id": "M3",
-          "text": "The user always orders gulab jamun for dessert when eating out.",
+          "text": "The user always orders gulab jamun for dessert when eating out, to feed their sweet tooth.",
           "entity": "user",
           "attribute": "dessert_preference",
           "source": "user",
@@ -1199,7 +1199,7 @@
         },
         {
           "id": "M4",
-          "text": "The user shares a Netflix account with Arjun.",
+          "text": "The user watches Netflix on Arjun's account, which he shared with them when they started dating.",
           "entity": "user",
           "attribute": "shared_subscription",
           "source": "user",
@@ -1307,7 +1307,7 @@
         },
         {
           "id": "M3",
-          "text": "The user solves a quantitative aptitude mock test every evening.",
+          "text": "The user solves a quantitative aptitude mock test every evening, mainly as CAT practice.",
           "entity": "user",
           "attribute": "study_habit",
           "source": "user",
@@ -1433,7 +1433,7 @@
         },
         {
           "id": "M4",
-          "text": "The user's monthly budget leaves about Rs 4,000 for savings.",
+          "text": "After the EMI, the user's monthly budget leaves about Rs 4,000 for savings.",
           "entity": "user",
           "attribute": "budget",
           "source": "user",
@@ -1523,7 +1523,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user owns an Ather 450X electric scooter.",
+          "text": "The user has an Ather 450X electric scooter.",
           "entity": "user",
           "attribute": "vehicle_ownership",
           "source": "user",
@@ -1765,7 +1765,7 @@
         },
         {
           "id": "M2",
-          "text": "The user's son attends a school in Sector 21, a short walk from home.",
+          "text": "The user's son attends a school in Sector 21, a short walk from their Sector 22 flat.",
           "entity": "user",
           "attribute": "school_distance",
           "source": "user",
@@ -1774,7 +1774,7 @@
         },
         {
           "id": "M3",
-          "text": "The user's son walks to school with the neighbours' kids each morning.",
+          "text": "The user's son walks to school each morning with the kids from their Sector 22 building.",
           "entity": "user",
           "attribute": "school_commute",
           "source": "user",
@@ -1783,7 +1783,7 @@
         },
         {
           "id": "M4",
-          "text": "The user is on the Sector 22 residents' welfare association committee.",
+          "text": "The user sits on their Sector 22 housing society's welfare committee, which only residents can join.",
           "entity": "user",
           "attribute": "community_role",
           "source": "user",
@@ -1900,7 +1900,7 @@
         },
         {
           "id": "M4",
-          "text": "The user buys a 2 kg tub of whey protein every two months.",
+          "text": "The user buys a 2 kg tub of whey protein every two months, mostly for their gym sessions.",
           "entity": "user",
           "attribute": "supplement",
           "source": "user",
@@ -2814,7 +2814,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user has a Labrador named Bruno.",
+          "text": "The user owns a Labrador named Bruno.",
           "entity": "user",
           "attribute": "pet",
           "source": "user",
@@ -2841,7 +2841,7 @@
         },
         {
           "id": "M4",
-          "text": "Dev is saving the dog-walking money from the user to buy a cricket bat.",
+          "text": "Dev is saving up for a cricket bat, mostly from what the user pays him to walk Bruno.",
           "entity": "Dev",
           "attribute": "savings_goal",
           "source": "user",
@@ -3088,7 +3088,7 @@
         },
         {
           "id": "M4",
-          "text": "The user renews a Plex Pass every year so the parents can stream on the TV.",
+          "text": "The user renews a Plex Pass every year, mainly so the parents can stream from the Plex server on the TV.",
           "entity": "user",
           "attribute": "subscription",
           "source": "user",
@@ -5088,7 +5088,7 @@
         },
         {
           "id": "M2",
-          "text": "The user always volunteers as the designated driver at parties.",
+          "text": "The user always volunteers as the designated driver at parties, since they don't drink.",
           "entity": "user",
           "attribute": "party_role",
           "source": "user",
@@ -5097,7 +5097,7 @@
         },
         {
           "id": "M3",
-          "text": "The user orders mocktails when the team goes out.",
+          "text": "The user orders mocktails when the team goes out, as they avoid alcohol.",
           "entity": "user",
           "attribute": "drink_order",
           "source": "user",
@@ -5292,7 +5292,7 @@
         },
         {
           "id": "M2",
-          "text": "The user uses a dating app on weekends.",
+          "text": "The user uses a dating app on weekends, as they are single and looking for a partner.",
           "entity": "user",
           "attribute": "dating",
           "source": "user",
@@ -5396,7 +5396,7 @@
         },
         {
           "id": "M2",
-          "text": "The user has booked a PG room near North Campus for August.",
+          "text": "The user has booked a PG room near North Campus for August, for the DSE programme.",
           "entity": "user",
           "attribute": "accommodation",
           "source": "user",
@@ -5405,7 +5405,7 @@
         },
         {
           "id": "M3",
-          "text": "The user plans to move to Delhi in the last week of July.",
+          "text": "The user plans to move to Delhi in the last week of July to start at DSE.",
           "entity": "user",
           "attribute": "move_plan",
           "source": "user",
@@ -5501,7 +5501,7 @@
         },
         {
           "id": "M2",
-          "text": "The user's LIC policy covers them for Rs 25 lakh.",
+          "text": "The user's LIC policy, kept in force by those premiums, covers them for Rs 25 lakh.",
           "entity": "user",
           "attribute": "insurance_cover",
           "source": "user",
@@ -5894,7 +5894,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user eats spicy street food several times a week.",
+          "text": "The user loves spicy food and eats spicy street food several times a week.",
           "entity": "user",
           "attribute": "food_habit",
           "source": "user",
@@ -5903,7 +5903,7 @@
         },
         {
           "id": "M2",
-          "text": "The user has pani puri at the stall near their office every Thursday.",
+          "text": "The user has spicy pani puri at the stall near their office every Thursday.",
           "entity": "user",
           "attribute": "weekly_snack",
           "source": "user",
@@ -5912,7 +5912,7 @@
         },
         {
           "id": "M3",
-          "text": "The user adds extra green chillies to every meal.",
+          "text": "The user adds extra green chillies to every meal to make it spicier.",
           "entity": "user",
           "attribute": "spice_preference",
           "source": "user",
@@ -5997,7 +5997,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user's indie dog, Kalu, sleeps in the user's bedroom.",
+          "text": "The user's indie dog, Kalu, lives with the user and sleeps in their bedroom.",
           "entity": "user",
           "attribute": "pet_routine",
           "source": "user",
@@ -6100,7 +6100,7 @@
       "core_memories": [
         {
           "id": "M1",
-          "text": "The user has a 300 Mbps home fibre connection.",
+          "text": "The user gets 300 Mbps internet at home over fibre.",
           "entity": "user",
           "attribute": "home_internet",
           "source": "user",

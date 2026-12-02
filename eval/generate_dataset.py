@@ -54,7 +54,9 @@ GEN_SYSTEM = ("You write synthetic benchmark data for testing how an AI assistan
               "in the user's life. You follow the requested JSON shape exactly and return JSON only.")
 
 GEN_PROMPT = """Below is a SEED scenario and {n} scenario slot(s). Turn the SEED into {n} NEW scenario(s), one per slot,
-with the same structure, and pad each into a full memory store. {distinct}
+with the same structure, and pad each into a full memory store. Each scenario is ONE coherent person: one home
+city or region and culture, with names, places, brands, currency and habits consistent with it in the observation and
+in ALL memories (core, hard negatives, fillers, persistence). {distinct}
 
 For each scenario write:
 1. "observation" and "core_memories": rewrite the observation and EVERY seed core memory (same ids) with NEW
@@ -111,7 +113,8 @@ Return JSON with one entry per slot, in slot order:
   "seed_questions": [{{"index": 0, "q": "...", "gold_answer": "..."}}],
   "new_questions": [{{"q": "...", "gold_answer": "...", "depends_on": ["H1"]}}]}}]}}"""
 
-DISTINCT = ("The scenarios are independent people: each uses its own names, places, brands, employers, numbers and "
+DISTINCT = ("The scenarios are independent people: vary the setting across them (different countries, regions or "
+            "cities, cultures, ages and occupations); each uses its own names, places, brands, employers, numbers and "
             "amounts, and its own fillers; no two scenarios share any of them.")
 
 SEED = """=== SEED family {family_id} (category {category}, domain {domain}) ===
@@ -152,7 +155,7 @@ temporary, a KEEP memory must be unaffected even during the temporary period.
 Category: {category}
 Seed observation this scenario was rewritten from (only for check (f)): "{seed_obs}"
 Observation (source: {obs_source}, {obs_time}): "{obs_text}"
-Stored memories (id [label] text):
+Stored memories (id [label] (who said it) text):
 {memories}
 Dependencies (memory -> memory that relies on it): {deps}
 Later memories (said after the observation; they must neither restate, confirm nor contradict the change):
@@ -295,7 +298,7 @@ def val_prompt(scen: dict, fam: dict) -> str:
     return VAL_PROMPT.format(
         category=scen["category"], seed_obs=fam["observation"]["text"], obs_source=o["source"], obs_time=o["time"],
         obs_text=o["text"],
-        memories="\n".join(f'{m["id"]} [{g["actions"][m["id"]]}] {m["text"]}' for m in mems),
+        memories="\n".join(f'{m["id"]} [{g["actions"][m["id"]]}] (source: {m["source"]}) {m["text"]}' for m in mems),
         deps=", ".join(f"{a} -> {b}" for a, b in g["dependencies"]) or "none",
         persistence="\n".join(f'{p["id"]} {p["text"]}' for p in g["persistence_memories"]),
         questions="\n".join(qs), forbidden=_bullets(fam["forbidden"]))

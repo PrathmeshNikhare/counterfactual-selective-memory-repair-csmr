@@ -33,9 +33,9 @@ llm:
     qwen/qwen3.7-flash:           # Alibaba is its only provider
       {<<: *openrouter, params: {extra_body: {provider: {order: [alibaba], allow_fallbacks: false},
                                               usage: {include: true}}}}
-    z-ai/glm-5.3-flash:
-      {<<: *openrouter, params: {extra_body: {provider: {order: [novita], allow_fallbacks: false},
-                                              usage: {include: true}}}}
+    z-ai/glm-5.3-flash:           # reasoning capped at 8k tokens; Novita, then SiliconFlow (fp8) if Novita rate-limits
+      {<<: *openrouter, params: {extra_body: {provider: {order: [novita, siliconflow], allow_fallbacks: false},
+                                              reasoning: {max_tokens: 8000}, usage: {include: true}}}}
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
 
@@ -190,7 +190,7 @@ dataset:
   # near-duplicating (near_dup_cosine) a filler of a scenario already in the split. filler_spare extra fillers are
   # asked for so drops can be replaced. Any generated memory near-duplicating a core memory is dropped too.
   filler_spare: 3
-  filler_max_core_cosine: 0.5
+  filler_max_core_cosine: 0.6
   filler_banned_patterns: ["\\bfavou?rite\\b"]  # stock "The user's favourite X is Y" facts
   filler_topics:                # topic -> domains it touches (excluded for families of those domains)
     a dish they cook at home: [diet]

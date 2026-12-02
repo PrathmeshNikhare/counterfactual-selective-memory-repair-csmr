@@ -228,7 +228,8 @@ def test_endpoint_without_base_url_uses_default_client_and_logs_usage(monkeypatc
     assert llm._complete("v", None, "p", False, 8, cfg) == "ok"
     assert seen[0]["reasoning_effort"] == "low"
     assert llm.usage_log == [{"model": "v", "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
-                              "cost": None, "reasoning_tokens": 3}]
+                              "cost": None, "reasoning_tokens": 3,
+                              "provider": None}]
 
 
 def test_budget_guard_refuses_once_key_spend_reaches_budget(monkeypatch):
