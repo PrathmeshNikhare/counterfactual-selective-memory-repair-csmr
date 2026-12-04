@@ -17,7 +17,7 @@ llm:
   endpoints:
     # ALL-OPENROUTER (active since 2026-12-02; one key, $5 limit). Every entry checks the key's total spend (/key)
     # against budget_usd. Providers pinned, fallbacks off. base_url is in the cache key and the config hash, so these
-    # runs never mix with the earlier Groq-free / Gemini ones. Generator: ONE for the whole dataset (deepseek).
+    # runs never mix with the earlier Groq-free / Gemini ones. Generator: ONE for the whole dataset (glm-5.3-flash).
     # Previous free-tier entries (Gemini generator, Groq validator + pipeline via LLM_BASE_URL) are in git history (54ca8be).
     deepseek/deepseek-v4-flash:   # generator, reasoning off
       &openrouter {base_url: "https://openrouter.ai/api/v1", key_env: OPENROUTER_API_KEY, budget_usd: 5.00,
@@ -29,12 +29,13 @@ llm:
     openai/gpt-oss-20b:           # pipeline + QA judge, effort medium (FIXED method setting, SPEC 1.2)
       {<<: *openrouter, params: {reasoning_effort: medium,
                                  extra_body: {provider: {order: [groq], allow_fallbacks: false}, usage: {include: true}}}}
-    # Generator SCREENING candidates (2026-12-02; not the dataset's generator until the user picks one).
+    # Generator SCREENING candidates (2026-12-02). glm-5.3-flash was picked as THE dataset generator (2026-12-04).
     qwen/qwen3.7-flash:           # Alibaba is its only provider
       {<<: *openrouter, params: {extra_body: {provider: {order: [alibaba], allow_fallbacks: false},
                                               usage: {include: true}}}}
-    z-ai/glm-5.3-flash:           # reasoning capped at 8k tokens; Novita, then SiliconFlow (fp8) if Novita rate-limits
-      {<<: *openrouter, params: {extra_body: {provider: {order: [novita, siliconflow], allow_fallbacks: false},
+    z-ai/glm-5.3-flash:           # DATASET GENERATOR. Reasoning capped at 8k tokens; Novita, then SiliconFlow, fp8 only
+      {<<: *openrouter, params: {extra_body: {provider: {order: [novita, siliconflow], quantizations: [fp8],
+                                                         allow_fallbacks: false},
                                               reasoning: {max_tokens: 8000}, usage: {include: true}}}}
   max_tokens: 512       # default when a caller passes none
   cache_dir: ".cache/llm"
@@ -169,7 +170,7 @@ dataset:
   near_dup_cosine: 0.92   # MiniLM cosine above this = near-duplicate text
   scenarios_per_family: {test: 10, val: 8, train: 6}   # x 18 / 8 / 34 families = 180 / 64 / 204 = 448 (free tiers)
   # Generator (eval/generate_dataset.py). Both models differ from llm.model (the pipeline's).
-  generator_model: "deepseek/deepseek-v4-flash"  # OpenRouter (llm.endpoints); ONE generator for the whole dataset
+  generator_model: "z-ai/glm-5.3-flash"  # OpenRouter (llm.endpoints); ONE generator for the whole dataset
   validator_model: "openai/gpt-oss-120b"  # OpenRouter -> Groq
   scenarios_per_request: 3     # scenarios of ONE family drafted per generator request; a rejected one is redrafted alone
   generator_max_tokens: 60000  # per request; Gemini counts thinking tokens in max_tokens

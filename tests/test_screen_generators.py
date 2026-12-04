@@ -6,12 +6,12 @@ from eval import screen_generators as sg
 
 
 def test_screen_config_sets_generator_and_reasoning_without_touching_the_file_config():
-    cfg = sg.screen_config("z-ai/glm-5.3-flash", {"enabled": True}, [])
-    assert cfg["dataset"]["generator_model"] == "z-ai/glm-5.3-flash"
-    assert cfg["llm"]["endpoints"]["z-ai/glm-5.3-flash"]["params"]["extra_body"]["reasoning"] == {"enabled": True}
+    cfg = sg.screen_config("qwen/qwen3.7-flash", {"enabled": True}, [])
+    assert cfg["dataset"]["generator_model"] == "qwen/qwen3.7-flash"
+    assert cfg["llm"]["endpoints"]["qwen/qwen3.7-flash"]["params"]["extra_body"]["reasoning"] == {"enabled": True}
     fresh = load_config()
-    assert fresh["llm"]["endpoints"]["z-ai/glm-5.3-flash"]["params"]["extra_body"]["reasoning"] == {"max_tokens": 8000}
-    assert fresh["dataset"]["generator_model"] != "z-ai/glm-5.3-flash"
+    assert "reasoning" not in fresh["llm"]["endpoints"]["qwen/qwen3.7-flash"]["params"]["extra_body"]
+    assert fresh["dataset"]["generator_model"] == "z-ai/glm-5.3-flash"
 
 
 def test_unknown_model_is_refused():

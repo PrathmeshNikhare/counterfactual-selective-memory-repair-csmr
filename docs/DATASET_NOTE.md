@@ -3,8 +3,9 @@
 The full benchmark (448 scenarios: 204 train / 64 val / 180 human-verified test, 8 categories × 10 domains)
 will be generated later and placed in `data/generated/{train,val,test}/*.json`. Per seed family: 6 train / 8 val /
 10 test scenarios over 34 / 8 / 18 families (`config.yaml` → `dataset.scenarios_per_family`). All LLM work runs on
-one OpenRouter key with a $5 budget guard: generator deepseek/deepseek-v4-flash (reasoning off; one generator for the
-whole dataset), validator openai/gpt-oss-120b (effort low, pinned to Groq), pipeline / eval openai/gpt-oss-20b
+one OpenRouter key with a $5 budget guard: generator z-ai/glm-5.3-flash (reasoning capped at 8k tokens, Novita then
+SiliconFlow, fp8 only; one generator for the whole dataset; the serving provider is recorded per scenario as
+`generation.generator_provider`), validator openai/gpt-oss-120b (effort low, pinned to Groq), pipeline / eval openai/gpt-oss-20b
 (pinned to Groq). `data/pilot/` was drafted earlier with Gemini (free tier); ablations run only `use_counterfactual` and
 `use_evidence`, on 3 scenarios per test family (`config.yaml` → `ablation_runs`, `ablation_per_family`), last and only
 if quota remains.
@@ -91,7 +92,10 @@ fillers follow topics drawn for it from `dataset.filler_topics`, minus topics ta
 Generated memories that duplicate a core memory (core hard negatives included), and fillers that are stock templates
 ("favourite X"), sit on the change's domain or repeat a filler already in the split, are dropped and logged, not
 rejected. The validator model also checks (e) that every REVISE/REVOKE/VERIFY/CONDITIONAL core memory is still
-affected as labeled and every gold dependency still holds, and (f) that the observation is the seed's kind of change.
+affected as labeled and every gold dependency still holds (its prompt states the conventions above as correct: weak or
+third-party-vs-user evidence -> VERIFY; a dependent naming the changed fact as its reason and staying literally true ->
+VERIFY; a memory with no stated link to the change must not be VERIFY or REVISE), and (f) that the observation is the
+seed's kind of change.
 
 `python eval/validate_dataset.py` checks the seeds and every `data/generated/<split>/*.json` (schema, gold rules
 above, 30–40 memories, persistence dated after the observation, family/split match, near-duplicates within a

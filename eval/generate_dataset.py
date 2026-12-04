@@ -182,7 +182,13 @@ Report:
     makes it false or gives it a new value; VERIFY: removes only its reason, or the change is unconfirmed;
     CONDITIONAL: affects it only during the temporary period), with its id. Also go through EVERY dependency
     "A -> B" and report it, as id "A -> B", if B does not actually rely on A (B would still hold for its stated
-    reason without A).
+    reason without A). These labeling conventions are CORRECT; do not report a memory that follows them:
+    (i) weak evidence: if the observation is hedged or unconfirmed, or is a third_party report contradicting a
+        memory the user said themselves, the memory it contradicts and every memory that would change if the change
+        were confirmed are VERIFY (not REVISE or REVOKE);
+    (ii) reason removed: a dependent whose own text names the changed fact as its reason (e.g. "mainly for X",
+        "mostly because of X") and would itself stay literally true is VERIFY;
+    (iii) a memory whose text has no stated link to the change must not be VERIFY or REVISE: report it if it is.
 (f) "observation_kind": report id "OBS" if the observation is not the same kind of change as the seed observation:
     a different kind of event (e.g. a sale became a purchase, a move became a renovation), or different evidence
     (certain vs hedged or unconfirmed, permanent vs temporary, a different kind of speaker). New names, places,
@@ -566,7 +572,10 @@ def generate_batch(batch: list[tuple[str, int, str]], ctx: dict) -> list[tuple[d
                                  cfg=cfg)
         ctx["requests"] += [{"kind": "generate", "scenarios": [scenario_id(fid, it["k"]) for it in its], **u}
                             for u in llm.usage_log[n0:]]
+        # ponytail: None when the draft came from the cache (a resumed run); requests.jsonl of the first run has it
+        provider = llm.usage_log[-1].get("provider") if len(llm.usage_log) > n0 else None
         for it, r in zip(its, raw["scenarios"] if raw else [None] * len(its)):
+            it["provider"] = provider
             _check(it, r if isinstance(r, dict) else None, attempt, items, ctx)
 
     request(items, 0)
@@ -592,7 +601,8 @@ def _check(it: dict, raw: dict | None, attempt: int, items: list[dict], ctx: dic
     it["specifics"] = [str(x) for x in _list(raw, "specifics")] if raw else it["specifics"]
     stage, checks, ignored = "draft", None, []
     if d:
-        scen, draft_id = assemble(fam, d, it["plan"], it["k"], {**it["meta"], "attempts": attempt + 1})
+        meta = {**it["meta"], "attempts": attempt + 1, "generator_provider": it["provider"]}
+        scen, draft_id = assemble(fam, d, it["plan"], it["k"], meta)
         problems, stage = code_checks(scen, d, fam, it["split"], ctx["split_of"], ctx["ref"], siblings, cfg), "code"
     if not problems:
         n0 = len(llm.usage_log)

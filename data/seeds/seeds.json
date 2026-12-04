@@ -1398,7 +1398,7 @@
       "family_id": "one_hop__finances",
       "category": "one_hop",
       "domain": "finances",
-      "pattern": "Loan closed: loan removed; instalment set-aside and a deferred purchase revised; budget verified.",
+      "pattern": "Loan closed: loan removed; instalment set-aside, a deferred purchase and the after-EMI budget revised.",
       "observation": {
         "text": "Paid off the personal loan completely today. No more EMIs!",
         "source": "user"
@@ -1438,7 +1438,7 @@
           "attribute": "budget",
           "source": "user",
           "role": "dependent",
-          "gold_action": "VERIFY"
+          "gold_action": "REVISE"
         },
         {
           "id": "M5",

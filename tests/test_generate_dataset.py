@@ -352,3 +352,57 @@ def test_validator_sees_seed_observation_and_judges_dependencies(fake, tmp_path)
     v = {**PASS, "label_problems": [{"id": f"{a} → {b}", "reason": "x"}, {"id": f"{b} -> {a}", "reason": "y"}]}
     kept, ignored = gd.validator_reasons(v, s, {})
     assert kept == [f"(e) dependency {a} -> {b}: x"] and len(ignored) == 1  # reversed pair is not a gold dependency
+
+
+def test_generator_config_is_glm_capped_and_fp8_pinned():
+    assert DS["generator_model"] == "z-ai/glm-5.3-flash"
+    body = CFG["llm"]["endpoints"]["z-ai/glm-5.3-flash"]["params"]["extra_body"]
+    assert body["reasoning"] == {"max_tokens": 8000}
+    assert body["provider"] == {"order": ["novita", "siliconflow"], "quantizations": ["fp8"], "allow_fallbacks": False}
+    pipe = CFG["llm"]["endpoints"][CFG["llm"]["model"]]["params"]["extra_body"]["provider"]
+    assert pipe == {"order": ["groq"], "allow_fallbacks": False}
+
+
+def test_serving_provider_is_recorded_per_scenario(fake, tmp_path, monkeypatch):
+    stub = llm._complete
+
+    def with_usage(model, *a):
+        out = stub(model, *a)
+        llm.usage_log.append({"model": model, "provider": "Novita" if model == DS["generator_model"] else "Groq"})
+        return out
+
+    monkeypatch.setattr(llm, "_complete", with_usage)
+    assert _run(tmp_path) == 1
+    s = json.loads((tmp_path / "out" / "test" / f"{FAM}__00.json").read_text(encoding="utf-8"))
+    assert s["generation"]["generator_provider"] == "Novita"
+
+
+# Check (e) conventions (docs/DATASET_NOTE.md): stubs. The validator model applies them; offline we can only check that
+# the prompt it sees for a seed of each kind states the convention.
+def _val_prompt(fid):
+    from eval.check_seed_labels import seed_scenario
+    return gd.val_prompt(seed_scenario(FAMS[fid]), FAMS[fid])
+
+
+@pytest.mark.parametrize("fid", ["weak_evidence__residence", "conflicting_source__vehicle"])
+def test_check_e_convention_i_weak_or_third_party_evidence_is_verify(fid):
+    p = _val_prompt(fid)
+    assert "(i) weak evidence" in p and "third_party report contradicting" in p and "are VERIFY" in p
+    assert {a for a in seed_actions(fid)} <= {"VERIFY", "KEEP"}
+
+
+def test_check_e_convention_ii_named_reason_dependent_is_verify():
+    fid = "two_hop__health_habit"  # M4: "... mostly for their gym sessions"
+    p = _val_prompt(fid)
+    assert "(ii) reason removed" in p and '"mainly for X"' in p
+    m4 = next(m for m in FAMS[fid]["core_memories"] if m["id"] == "M4")
+    assert "mostly for" in m4["text"] and m4["gold_action"] == "VERIFY"
+
+
+def test_check_e_convention_iii_unlinked_memory_not_verify_or_revise():
+    p = _val_prompt("one_hop__finances")
+    assert "(iii) a memory whose text has no stated link to the change must not be VERIFY or REVISE" in p
+
+
+def seed_actions(fid):
+    return [m["gold_action"] for m in FAMS[fid]["core_memories"]]
